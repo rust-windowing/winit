@@ -49,6 +49,7 @@ changelog entry.
 - Add `EventLoop::from_backend`, `backend`, `backend_mut`, and `into_backend` to support external `EventLoopProvider` implementations.
 - Add `pump_events_ext`, `run_on_demand_ext`, `into_register`, `into_never_return`, and (on Unix) `as_fd_ext` to `EventLoop` and `EventLoopProvider`.
 - Add `WindowType::Dialog` and `WindowAttributes::with_modal()`, implemented on Wayland, Windows and macOS. On Wayland, a normal window with the same parent is created if the compositor lacks `xdg-dialog-v1`.
+- On Web, add limited IME support for browsers implementing the EditContext API.
 
 ### Changed
 
