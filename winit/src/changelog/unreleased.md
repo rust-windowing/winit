@@ -75,4 +75,4 @@ changelog entry.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
-- On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments.
+- On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends.
