@@ -74,3 +74,4 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On Wayland, fix minimum and maximum size hints being lost when toggling `Window::set_resizable`.
