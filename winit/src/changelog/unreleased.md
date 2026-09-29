@@ -57,6 +57,7 @@ changelog entry.
 
 ### Added
 
+<<<<<<< HEAD
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
@@ -75,3 +76,4 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+- On iOS, support the UIScene lifecycle (required by iOS 27)
