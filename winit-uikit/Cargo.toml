@@ -64,6 +64,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPresentationController",
     "UIResponder",
     "UIRotationGestureRecognizer",
+    "UIScene",
     "UIScreen",
     "UIScreenMode",
     "UISheetPresentationController",
