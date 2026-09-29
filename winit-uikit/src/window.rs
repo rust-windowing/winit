@@ -88,6 +88,15 @@ impl WinitUIWindow {
 
         this.setRootViewController(Some(view_controller));
 
+        // Windows in apps that adopt the scene life cycle are only shown once attached to a scene.
+        if available!(ios = 13.0, tvos = 13.0, visionos = 1.0) && this.windowScene().is_none() {
+            let scene = UIApplication::sharedApplication(mtm)
+                .connectedScenes()
+                .into_iter()
+                .find_map(|scene| scene.downcast::<UIWindowScene>().ok());
+            this.setWindowScene(scene.as_deref());
+        }
+
         match window_attributes.fullscreen.clone() {
             Some(Fullscreen::Exclusive(monitor, ref video_mode)) => {
                 let monitor = monitor.cast_ref::<MonitorHandle>().unwrap();
