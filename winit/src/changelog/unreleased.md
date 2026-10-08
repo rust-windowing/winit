@@ -48,6 +48,7 @@ changelog entry.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
+- On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
 
 ## Unreleased
 
