@@ -260,8 +260,14 @@ define_class!(
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
             let _entered = debug_span!("selectedRange").entered();
-            // Documented to return `{NSNotFound, 0}` if there is no selection.
-            NSRange::new(NSNotFound as NSUInteger, 0)
+            if self.ivars().ime_capabilities.get().is_some() {
+                // Report a caret at the end of the marked text. Dictation refuses to start
+                // without a valid insertion point.
+                NSRange::new(self.ivars().marked_text.borrow().length(), 0)
+            } else {
+                // Documented to return `{NSNotFound, 0}` if there is no selection.
+                NSRange::new(NSNotFound as NSUInteger, 0)
+            }
         }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
@@ -410,7 +416,14 @@ define_class!(
             if pending_commit && ime_enabled && !is_control {
                 self.ivars().pending_commit.set(false);
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
-                self.ivars().ime_state.set(ImeState::Committed);
+                if self.ivars().interpreting_key_events.get() {
+                    // `keyDown:` clears the marked text and swallows the key that committed it.
+                    self.ivars().ime_state.set(ImeState::Committed);
+                } else {
+                    // Committed outside a key press, e.g. by dictation. No key to swallow.
+                    *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
+                    self.ivars().ime_state.set(ImeState::Ground);
+                }
             } else if !self.ivars().interpreting_key_events.get()
                 && self.ivars().ime_capabilities.get().is_some()
                 && !is_control
