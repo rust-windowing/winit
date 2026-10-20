@@ -71,3 +71,7 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+
+### Fixed
+
+- On Wayland, set the serial of the window's latest key press, button press or touch down on the token from `Window::request_activation_token`, so compositors that check it treat the request as user-initiated.
