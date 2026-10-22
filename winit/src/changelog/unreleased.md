@@ -52,6 +52,7 @@ changelog entry.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 - On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
+- On macOS, implement the surrounding text capability.
 
 ## Unreleased
 
