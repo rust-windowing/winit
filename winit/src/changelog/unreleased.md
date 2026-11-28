@@ -64,3 +64,6 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On X11, fix keyboard grabs reporting the window as unfocused. A desktop briefly grabbing the
+  keyboard, as it does for its volume keys, sent `Focused(false)` then `Focused(true)`, with
+  synthetic key releases and an IME unfocus in between.

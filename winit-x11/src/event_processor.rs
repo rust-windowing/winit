@@ -1475,6 +1475,10 @@ impl EventProcessor {
         // Set the timestamp.
         self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
+        if is_grab_focus_change(xev.mode) {
+            return;
+        }
+
         if let Some(ime) = self.target.ime.as_ref() {
             ime.borrow_mut().focus(xev.event).expect("Failed to focus input context");
         }
@@ -1530,7 +1534,7 @@ impl EventProcessor {
         // Set the timestamp.
         self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
-        if !self.window_exists(window) {
+        if !self.window_exists(window) || is_grab_focus_change(xev.mode) {
             return;
         }
 
@@ -2066,4 +2070,20 @@ fn is_first_touch(first: &mut Option<u32>, num: &mut u32, id: u32, phase: i32) -
     }
 
     *first == Some(id)
+}
+
+/// Whether a focus event only reports a keyboard grab starting or ending.
+///
+/// When another client grabs the keyboard, actively or through a passive key grab such as the
+/// one a desktop holds on its volume keys, X reports the focus leaving the window and coming
+/// back. The window keeps the focus throughout, so these are not focus changes. GTK and
+/// Chromium ignore them the same way.
+fn is_grab_focus_change(mode: c_int) -> bool {
+    matches!(
+        mode,
+        xinput2::XINotifyGrab
+            | xinput2::XINotifyUngrab
+            | xinput2::XINotifyPassiveGrab
+            | xinput2::XINotifyPassiveUngrab
+    )
 }
