@@ -87,8 +87,8 @@ impl TouchHandler for WinitState {
 
         // Update the state of the point.
         let location = LogicalPosition::<f64>::from(position);
-        // Only update primary finger once we don't have any touch.
-        if seat_state.touch_map.is_empty() {
+        // Only update primary finger once we don't have any touch on the main surface.
+        if seat_state.touch_map.values().all(|point| point.frame_of.is_some()) {
             seat_state.first_touch_id = Some(id);
         }
         let primary = seat_state.first_touch_id == Some(id);
@@ -161,10 +161,10 @@ impl TouchHandler for WinitState {
 
         // Update the primary touch point.
         let primary = seat_state.first_touch_id == Some(id);
-        // Reset primary finger once all the other fingers are lifted to not transfer primary
+        // Reset primary finger once all main-surface fingers are lifted to not transfer primary
         // finger to some other finger and still accept it when it's briefly moved between the
         // windows.
-        if seat_state.touch_map.is_empty() {
+        if seat_state.touch_map.values().all(|point| point.frame_of.is_some()) {
             seat_state.first_touch_id = None;
         }
 
