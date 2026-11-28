@@ -179,6 +179,11 @@ pub enum WindowEvent {
     ///
     /// Windows are unfocused upon creation, but will usually be focused by the system soon
     /// afterwards.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - **X11:** Another client grabbing the keyboard, as a desktop does for a key it binds
+    ///   (volume, brightness, media keys), does not unfocus the window.
     Focused(bool),
 
     /// An event from the keyboard has been received.
