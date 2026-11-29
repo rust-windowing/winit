@@ -6,15 +6,17 @@ use std::sync::{Arc, Mutex};
 use foldhash::HashMap;
 use sctk::compositor::{CompositorHandler, CompositorState};
 use sctk::data_device_manager::DataDeviceManagerState;
+use sctk::dispatch2::Dispatch2;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::primary_selection::PrimarySelectionManagerState;
 use sctk::reexports::calloop::LoopHandle;
 use sctk::reexports::client::backend::ObjectId;
 use sctk::reexports::client::globals::GlobalList;
+use sctk::reexports::client::protocol::wl_callback::{self, WlCallback};
 use sctk::reexports::client::protocol::wl_output::WlOutput;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
-use sctk::registry::{ProvidesRegistryState, RegistryState};
+use sctk::registry::{ProvidesRegistryState, RegistryHandler, RegistryState};
 use sctk::seat::SeatState;
 use sctk::seat::pointer::ThemedPointer;
 use sctk::shell::WaylandSurface;
@@ -142,6 +144,9 @@ pub struct WinitState {
     /// send `AboutToWait` and normally wakeup the user.
     pub dispatched_events: bool,
 
+    /// Globals announced after startup that are not bound yet.
+    pub pending_globals: PendingGlobals,
+
     /// Whether the user initiated a wake up.
     pub proxy_wake_up: bool,
 
@@ -248,6 +253,7 @@ impl WinitState {
             loop_handle,
             // Make it true by default.
             dispatched_events: true,
+            pending_globals: PendingGlobals::default(),
             proxy_wake_up: false,
 
             destroyed_windows_outside_event_loop: Vec::new(),
@@ -618,10 +624,107 @@ impl CompositorHandler for WinitState {
 }
 
 impl ProvidesRegistryState for WinitState {
-    sctk::registry_handlers![OutputState, SeatState];
-
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
+    }
+
+    fn runtime_add_global(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        name: u32,
+        interface: &str,
+        version: u32,
+    ) {
+        if self.pending_globals.add(name, interface, version) {
+            conn.display().sync(qh, GlobalsSync);
+        }
+    }
+
+    fn runtime_remove_global(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        name: u32,
+        interface: &str,
+    ) {
+        // A global removed before it was bound has nothing to release.
+        if self.pending_globals.remove(name) {
+            return;
+        }
+        <OutputState as RegistryHandler<Self>>::remove_global(self, conn, qh, name, interface);
+        <SeatState as RegistryHandler<Self>>::remove_global(self, conn, qh, name, interface);
+    }
+}
+
+/// Globals announced after startup, bound once the compositor answers a `wl_display.sync` sent
+/// after their announcement.
+///
+/// The compositor sends every event it sent before the answer first, so a removal already in
+/// the backlog is seen before the global is bound. Binding on announcement instead can bind a
+/// global the compositor has already destroyed when the client has not dispatched for a while,
+/// for example between `run_app_on_demand` calls: compositors keep a removed global bindable
+/// only for a few seconds (wlroots five, mutter ten), and binding it later is a protocol error
+/// that closes the connection.
+#[derive(Debug, Default)]
+pub struct PendingGlobals {
+    globals: Vec<PendingGlobal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingGlobal {
+    name: u32,
+    interface: String,
+    version: u32,
+}
+
+impl PendingGlobals {
+    /// Wait for the sync before binding the global; `true` when a sync must be sent for it.
+    ///
+    /// A sync already sent covers this global too: the compositor sent the announcement before it
+    /// answers that sync, so it sent any removal it made before then too.
+    fn add(&mut self, name: u32, interface: &str, version: u32) -> bool {
+        let first = self.globals.is_empty();
+        self.globals.push(PendingGlobal { name, interface: interface.to_owned(), version });
+        first
+    }
+
+    /// Forget a global that was removed before it was bound; `false` when it was bound already.
+    fn remove(&mut self, name: u32) -> bool {
+        let before = self.globals.len();
+        self.globals.retain(|global| global.name != name);
+        self.globals.len() != before
+    }
+
+    /// The globals to bind now that the sync is answered.
+    fn take(&mut self) -> Vec<PendingGlobal> {
+        std::mem::take(&mut self.globals)
+    }
+}
+
+/// The `wl_display.sync` that releases [`PendingGlobals`].
+#[derive(Debug)]
+pub struct GlobalsSync;
+
+impl Dispatch2<WlCallback, WinitState> for GlobalsSync {
+    fn event(
+        &self,
+        state: &mut WinitState,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        conn: &Connection,
+        qh: &QueueHandle<WinitState>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            for PendingGlobal { name, interface, version } in state.pending_globals.take() {
+                <OutputState as RegistryHandler<WinitState>>::new_global(
+                    state, conn, qh, name, &interface, version,
+                );
+                <SeatState as RegistryHandler<WinitState>>::new_global(
+                    state, conn, qh, name, &interface, version,
+                );
+            }
+        }
     }
 }
 
@@ -649,3 +752,24 @@ impl WindowCompositorUpdate {
 
 sctk::delegate_dispatch2!(WinitState);
 sctk::delegate_registry!(WinitState);
+
+#[cfg(test)]
+mod tests {
+    use super::PendingGlobals;
+
+    #[test]
+    fn a_global_removed_before_the_sync_is_never_bound() {
+        let mut pending = PendingGlobals::default();
+        // The first announcement asks for a sync; the next ones wait for the same one.
+        assert!(pending.add(49, "wl_output", 4));
+        assert!(!pending.add(50, "wl_seat", 7));
+        // Removed while waiting: nothing to release.
+        assert!(pending.remove(49));
+        let bound: Vec<_> = pending.take().into_iter().map(|global| global.name).collect();
+        assert_eq!(bound, [50]);
+        // Once bound, a removal is handled as usual.
+        assert!(!pending.remove(50));
+        // A new announcement asks for a new sync.
+        assert!(pending.add(51, "wl_output", 4));
+    }
+}

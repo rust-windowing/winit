@@ -64,3 +64,5 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On Wayland, bind outputs and seats announced at runtime only after a round trip, so one the
+  compositor added and removed while the event loop was not running no longer closes the connection.
