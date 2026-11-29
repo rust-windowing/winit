@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    Axis, Button, InputEvent, KeyAction, Keycode, MotionAction, Source, ToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -143,6 +145,7 @@ pub struct EventLoop<T: 'static> {
     cause: StartCause,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    mouse_buttons: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +195,7 @@ impl<T: 'static> EventLoop<T> {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            mouse_buttons: 0,
         })
     }
 
@@ -377,7 +381,89 @@ impl<T: 'static> EventLoop<T> {
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
 
-                let phase = match motion_event.action() {
+                let action = motion_event.action();
+                let pointer = motion_event.pointer_at_index(motion_event.pointer_index());
+                let relative = motion_event.source() == Source::MouseRelative;
+                if relative || pointer.tool_type() == ToolType::Mouse {
+
+                    match action {
+                        MotionAction::Move | MotionAction::HoverMove if relative => {
+                            let mut delta = (pointer.x() as f64, pointer.y() as f64);
+                            for sample in pointer.history() {
+                                delta.0 += sample.x() as f64;
+                                delta.1 += sample.y() as f64;
+                            }
+                            let event = event::Event::DeviceEvent {
+                                device_id,
+                                event: event::DeviceEvent::MouseMotion { delta },
+                            };
+                            callback(event, self.window_target());
+                        },
+                        MotionAction::Down
+                        | MotionAction::Up
+                        | MotionAction::Move
+                        | MotionAction::HoverEnter
+                        | MotionAction::HoverMove
+                            if !relative =>
+                        {
+                            let position =
+                                PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
+                            let event = event::Event::WindowEvent {
+                                window_id,
+                                event: event::WindowEvent::CursorMoved { device_id, position },
+                            };
+                            callback(event, self.window_target());
+                        },
+                        MotionAction::Scroll => {
+                            let delta = event::MouseScrollDelta::LineDelta(
+                                -pointer.axis_value(Axis::Hscroll),
+                                pointer.axis_value(Axis::Vscroll),
+                            );
+                            let event = event::Event::WindowEvent {
+                                window_id,
+                                event: event::WindowEvent::MouseWheel {
+                                    device_id,
+                                    delta,
+                                    phase: event::TouchPhase::Moved,
+                                },
+                            };
+                            callback(event, self.window_target());
+                        },
+                        _ => {},
+                    }
+
+                    let buttons = match action {
+                        MotionAction::Cancel => 0,
+                        _ => motion_event.button_state().0,
+                    };
+                    let changed = buttons ^ self.mouse_buttons;
+                    self.mouse_buttons = buttons;
+                    for (android_button, button) in [
+                        (Button::Primary, event::MouseButton::Left),
+                        (Button::Secondary, event::MouseButton::Right),
+                        (Button::Tertiary, event::MouseButton::Middle),
+                        (Button::Back, event::MouseButton::Back),
+                        (Button::Forward, event::MouseButton::Forward),
+                    ] {
+                        let bit = u32::from(android_button);
+                        if changed & bit == 0 {
+                            continue;
+                        }
+                        let state = if buttons & bit != 0 {
+                            event::ElementState::Pressed
+                        } else {
+                            event::ElementState::Released
+                        };
+                        let event = event::Event::WindowEvent {
+                            window_id,
+                            event: event::WindowEvent::MouseInput { device_id, state, button },
+                        };
+                        callback(event, self.window_target());
+                    }
+                    return input_status;
+                }
+
+                let phase = match action {
                     MotionAction::Down | MotionAction::PointerDown => {
                         Some(event::TouchPhase::Started)
                     },
