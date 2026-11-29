@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    Axis, Button, InputEvent, KeyAction, Keycode, MotionAction, Source, ToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -112,6 +114,8 @@ pub struct EventLoop {
     primary_pointer: Option<FingerId>,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    mouse_position: PhysicalPosition<f64>,
+    mouse_buttons: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -163,6 +167,8 @@ impl EventLoop {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            mouse_position: PhysicalPosition { x: 0.0, y: 0.0 },
+            mouse_buttons: 0,
         })
     }
 
@@ -326,6 +332,90 @@ impl EventLoop {
                 let device_id = Some(DeviceId::from_raw(motion_event.device_id() as i64));
                 let action = motion_event.action();
 
+                let pointer = motion_event.pointer_at_index(motion_event.pointer_index());
+                let relative = motion_event.source() == Source::MouseRelative;
+                if relative || pointer.tool_type() == ToolType::Mouse {
+                    if !relative {
+                        self.mouse_position =
+                            PhysicalPosition { x: pointer.x() as f64, y: pointer.y() as f64 };
+                    }
+                    let position = self.mouse_position;
+
+                    match action {
+                        MotionAction::Move | MotionAction::HoverMove if relative => {
+                            let mut delta = (pointer.x() as f64, pointer.y() as f64);
+                            for sample in pointer.history() {
+                                delta.0 += sample.x() as f64;
+                                delta.1 += sample.y() as f64;
+                            }
+                            let event = event::DeviceEvent::PointerMotion { delta };
+                            app.device_event(&self.window_target, device_id, event);
+                        },
+                        MotionAction::Down
+                        | MotionAction::Up
+                        | MotionAction::Move
+                        | MotionAction::HoverEnter
+                        | MotionAction::HoverMove
+                            if !relative =>
+                        {
+                            let event = event::WindowEvent::PointerMoved {
+                                device_id,
+                                primary: true,
+                                position,
+                                source: event::PointerSource::Mouse,
+                            };
+                            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                        },
+                        MotionAction::Scroll => {
+                            let event = event::WindowEvent::MouseWheel {
+                                device_id,
+                                delta: event::MouseScrollDelta::LineDelta(
+                                    -pointer.axis_value(Axis::Hscroll),
+                                    pointer.axis_value(Axis::Vscroll),
+                                ),
+                                phase: event::TouchPhase::Moved,
+                                source: event::ScrollSource::Unknown,
+                            };
+                            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                        },
+                        _ => {},
+                    }
+
+                    let buttons = match action {
+                        MotionAction::Cancel => 0,
+                        _ => motion_event.button_state().0,
+                    };
+                    let changed = buttons ^ self.mouse_buttons;
+                    self.mouse_buttons = buttons;
+                    for (android_button, button) in [
+                        (Button::Primary, event::MouseButton::Left),
+                        (Button::Secondary, event::MouseButton::Right),
+                        (Button::Tertiary, event::MouseButton::Middle),
+                        (Button::Back, event::MouseButton::Back),
+                        (Button::Forward, event::MouseButton::Forward),
+                    ] {
+                        let bit = u32::from(android_button);
+                        if changed & bit == 0 {
+                            continue;
+                        }
+                        let state = if buttons & bit != 0 {
+                            event::ElementState::Pressed
+                        } else {
+                            event::ElementState::Released
+                        };
+                        let event = event::WindowEvent::PointerButton {
+                            device_id,
+                            state,
+                            position,
+                            primary: true,
+                            button: event::ButtonSource::Mouse(button),
+                            is_macos_activation_click: false,
+                        };
+                        app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                    }
+                    return input_status;
+                }
+
                 let pointers: Option<
                     Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>>,
                 > = match action {
@@ -338,7 +428,6 @@ impl EventLoop {
                     MotionAction::Move | MotionAction::Cancel => {
                         Some(Box::new(motion_event.pointers()))
                     },
-                    // TODO mouse events
                     _ => None,
                 };
 
@@ -366,8 +455,6 @@ impl EventLoop {
                                     android_activity::input::ToolType::Finger => {
                                         event::PointerKind::Touch(finger_id)
                                     },
-                                    // TODO mouse events
-                                    android_activity::input::ToolType::Mouse => continue,
                                     _ => event::PointerKind::Unknown,
                                 },
                             };
@@ -381,8 +468,6 @@ impl EventLoop {
                                     android_activity::input::ToolType::Finger => {
                                         event::ButtonSource::Touch { finger_id, force }
                                     },
-                                    // TODO mouse events
-                                    android_activity::input::ToolType::Mouse => continue,
                                     _ => event::ButtonSource::Unknown(0),
                                 },
                                 is_macos_activation_click: false,
@@ -399,8 +484,6 @@ impl EventLoop {
                                     android_activity::input::ToolType::Finger => {
                                         event::PointerSource::Touch { finger_id, force }
                                     },
-                                    // TODO mouse events
-                                    android_activity::input::ToolType::Mouse => continue,
                                     _ => event::PointerSource::Unknown,
                                 },
                             };
@@ -425,8 +508,6 @@ impl EventLoop {
                                         android_activity::input::ToolType::Finger => {
                                             event::ButtonSource::Touch { finger_id, force }
                                         },
-                                        // TODO mouse events
-                                        android_activity::input::ToolType::Mouse => continue,
                                         _ => event::ButtonSource::Unknown(0),
                                     },
                                     is_macos_activation_click: false,
@@ -442,8 +523,6 @@ impl EventLoop {
                                     android_activity::input::ToolType::Finger => {
                                         event::PointerKind::Touch(finger_id)
                                     },
-                                    // TODO mouse events
-                                    android_activity::input::ToolType::Mouse => continue,
                                     _ => event::PointerKind::Unknown,
                                 },
                             };
