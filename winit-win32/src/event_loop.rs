@@ -1538,9 +1538,13 @@ unsafe fn public_window_callback_inner(
                         _ => (),
                     }
                 }
-            }
 
-            result = ProcResult::Value(0);
+                result = ProcResult::Value(0);
+            } else {
+                // `DefWindowProc` keeps the size within `WM_GETMINMAXINFO`'s limits, including when
+                // the system moves the window, as it does when the window's monitor goes away.
+                result = ProcResult::DefWindowProc(wparam);
+            }
         },
 
         // WM_MOVE supplies client area positions, so we send Moved here instead.

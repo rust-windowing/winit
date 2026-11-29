@@ -64,3 +64,5 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On Windows, keep a window within its minimum and maximum size when the system moves it, as
+  it does when the window's monitor is disconnected.
