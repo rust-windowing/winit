@@ -64,3 +64,5 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On X11, take the scale factor from the X screen's DPI when `Xft.dpi` is not set,
+  before the monitor's physical size.
