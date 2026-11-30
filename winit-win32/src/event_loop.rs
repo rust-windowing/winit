@@ -1701,6 +1701,7 @@ unsafe fn public_window_callback_inner(
                 let ime_context = unsafe { ImeContext::current(window) };
 
                 if lparam == 0 {
+                    userdata.window_state_lock().ime_state = ImeState::Enabled;
                     userdata.send_window_event(
                         window,
                         WindowEvent::Ime(Ime::Preedit(String::new(), None)),
@@ -1712,8 +1713,13 @@ unsafe fn public_window_callback_inner(
                 if (lparam as u32 & GCS_RESULTSTR) != 0
                     && let Some(text) = unsafe { ime_context.get_composed_text() }
                 {
-                    userdata.window_state_lock().ime_state = ImeState::Enabled;
-                    userdata.send_window_event(window, WindowEvent::Ime(Ime::Commit(text)));
+                    let ime = {
+                        let mut w = userdata.window_state_lock();
+                        apply_ime_resultstr_update(&mut w.ime_state, text)
+                    };
+                    if let Some(ime) = ime {
+                        userdata.send_window_event(window, WindowEvent::Ime(ime));
+                    }
                 }
 
                 // Next, receive preedit range for next composing if exist.
@@ -1721,13 +1727,11 @@ unsafe fn public_window_callback_inner(
                     && let Some((text, first, last)) =
                         unsafe { ime_context.get_composing_text_and_cursor() }
                 {
-                    userdata.window_state_lock().ime_state = ImeState::Preedit;
-                    let cursor_range = first.map(|f| (f, last.unwrap_or(f)));
-
-                    userdata.send_window_event(
-                        window,
-                        WindowEvent::Ime(Ime::Preedit(text, cursor_range)),
-                    );
+                    let ime = {
+                        let mut w = userdata.window_state_lock();
+                        apply_ime_compstr_update(&mut w.ime_state, text, first, last)
+                    };
+                    userdata.send_window_event(window, WindowEvent::Ime(ime));
                 }
             }
 
@@ -1741,13 +1745,14 @@ unsafe fn public_window_callback_inner(
                 w.ime_capabilities.is_some() || w.ime_state != ImeState::Disabled
             };
             if ime_allowed_or_composing {
-                if userdata.window_state_lock().ime_state == ImeState::Preedit {
+                let was_preedit = userdata.window_state_lock().ime_state == ImeState::Preedit;
+                if let Some(ime) = apply_ime_end_composition(was_preedit, || {
                     // Windows Hangul IME sends WM_IME_COMPOSITION after WM_IME_ENDCOMPOSITION, so
-                    // trying receiving composing result and commit if exists.
+                    // trying receiving composing result and commit if non-empty.
                     let ime_context = unsafe { ImeContext::current(window) };
-                    if let Some(text) = unsafe { ime_context.get_composed_text() } {
-                        userdata.send_window_event(window, WindowEvent::Ime(Ime::Commit(text)));
-                    }
+                    unsafe { ime_context.get_composed_text() }
+                }) {
+                    userdata.send_window_event(window, WindowEvent::Ime(ime));
                 }
 
                 userdata.window_state_lock().ime_state = ImeState::Disabled;
@@ -2954,6 +2959,42 @@ fn inverted_wheel_delta(value: i16) -> f32 {
     -(value as f32) / WHEEL_DELTA as f32
 }
 
+fn apply_ime_resultstr_update(ime_state: &mut ImeState, text: String) -> Option<Ime> {
+    let was_preedit = *ime_state == ImeState::Preedit;
+    *ime_state = ImeState::Enabled;
+    if text.is_empty() {
+        was_preedit.then(|| Ime::Preedit(String::new(), None))
+    } else {
+        Some(Ime::Commit(text))
+    }
+}
+
+fn apply_ime_compstr_update(
+    ime_state: &mut ImeState,
+    text: String,
+    first: Option<usize>,
+    last: Option<usize>,
+) -> Ime {
+    if text.is_empty() {
+        *ime_state = ImeState::Enabled;
+        Ime::Preedit(String::new(), None)
+    } else {
+        *ime_state = ImeState::Preedit;
+        let cursor_range = first.map(|f| (f, last.unwrap_or(f)));
+        Ime::Preedit(text, cursor_range)
+    }
+}
+
+fn apply_ime_end_composition(
+    was_preedit: bool,
+    composed: impl FnOnce() -> Option<String>,
+) -> Option<Ime> {
+    if !was_preedit {
+        return None;
+    }
+    composed().filter(|text| !text.is_empty()).map(Ime::Commit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2963,5 +3004,62 @@ mod tests {
         assert_eq!(inverted_wheel_delta(i16::MIN), 32768.0 / WHEEL_DELTA as f32);
         assert_eq!(inverted_wheel_delta(120), -1.0);
         assert_eq!(inverted_wheel_delta(-120), 1.0);
+    }
+
+    #[test]
+    fn empty_compstr_exits_preedit_and_skips_end_composition_commit() {
+        let mut state = ImeState::Enabled;
+        assert_eq!(
+            apply_ime_compstr_update(&mut state, "ㅎ".into(), Some(3), Some(3)),
+            Ime::Preedit("ㅎ".into(), Some((3, 3))),
+        );
+        assert_eq!(state, ImeState::Preedit);
+
+        // Backspace deleting the last composing Korean jamo sends an empty GCS_COMPSTR.
+        assert_eq!(
+            apply_ime_compstr_update(&mut state, String::new(), Some(0), Some(0)),
+            Ime::Preedit(String::new(), None),
+        );
+        assert_eq!(state, ImeState::Enabled);
+
+        // The following WM_IME_ENDCOMPOSITION must not query stale GCS_RESULTSTR.
+        assert_eq!(
+            apply_ime_end_composition(state == ImeState::Preedit, || {
+                panic!("stale GCS_RESULTSTR must not be queried after empty GCS_COMPSTR")
+            }),
+            None,
+        );
+    }
+
+    #[test]
+    fn resultstr_commits_nonempty_and_omits_empty_commit() {
+        let mut state = ImeState::Preedit;
+        assert_eq!(
+            apply_ime_resultstr_update(&mut state, "한".into()),
+            Some(Ime::Commit("한".into())),
+        );
+        assert_eq!(state, ImeState::Enabled);
+
+        // Empty GCS_RESULTSTR while composing clears preedit without emitting Commit("").
+        state = ImeState::Preedit;
+        assert_eq!(
+            apply_ime_resultstr_update(&mut state, String::new()),
+            Some(Ime::Preedit(String::new(), None)),
+        );
+        assert_eq!(state, ImeState::Enabled);
+
+        // Empty GCS_RESULTSTR when not composing emits nothing.
+        assert_eq!(apply_ime_resultstr_update(&mut state, String::new()), None);
+        assert_eq!(state, ImeState::Enabled);
+    }
+
+    #[test]
+    fn end_composition_commits_nonempty_and_omits_empty_commit() {
+        assert_eq!(
+            apply_ime_end_composition(true, || Some("한".into())),
+            Some(Ime::Commit("한".into())),
+        );
+        assert_eq!(apply_ime_end_composition(true, || Some(String::new())), None);
+        assert_eq!(apply_ime_end_composition(true, || None), None);
     }
 }

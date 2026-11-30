@@ -64,3 +64,6 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On Windows, reset IME state on empty `GCS_COMPSTR` and `lparam == 0`, and
+  omit empty `Ime::Commit` events on `GCS_RESULTSTR` and
+  `WM_IME_ENDCOMPOSITION`.
