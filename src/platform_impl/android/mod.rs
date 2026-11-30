@@ -36,6 +36,9 @@ pub(crate) use crate::icon::NoIcon as PlatformIcon;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 
+pub(crate) static GAMEPAD_HOOK: std::sync::OnceLock<fn(&InputEvent<'_>) -> bool> =
+    std::sync::OnceLock::new();
+
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
 /// `Option::min`)
@@ -375,6 +378,20 @@ impl<T: 'static> EventLoop<T> {
     where
         F: FnMut(event::Event<T>, &RootAEL),
     {
+        if let Some(hook) = GAMEPAD_HOOK.get() {
+            let from_gamepad = match event {
+                InputEvent::MotionEvent(motion) => motion.source().is_joystick_class(),
+                InputEvent::KeyEvent(key) => {
+                    let gamepad = u32::from(Source::Gamepad);
+                    u32::from(key.source()) & gamepad == gamepad
+                },
+                _ => false,
+            };
+            if from_gamepad && hook(event) {
+                return InputStatus::Handled;
+            }
+        }
+
         let mut input_status = InputStatus::Handled;
         match event {
             InputEvent::MotionEvent(motion_event) => {

@@ -40,6 +40,10 @@ changelog entry.
 
 ## Unreleased
 
+### Added
+
+- On Android, add `platform::android::set_gamepad_hook` to receive a gamepad's input events.
+
 ### Fixed
 
 - On Android, report mouse input as pointer events.

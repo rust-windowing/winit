@@ -116,6 +116,12 @@ impl ActiveEventLoopExtAndroid for ActiveEventLoop {
     }
 }
 
+/// Registers a function that is offered gamepad and joystick input before winit handles it:.
+#[cfg(android_platform)]
+pub fn set_gamepad_hook(hook: fn(&activity::input::InputEvent<'_>) -> bool) {
+    let _ = crate::platform_impl::GAMEPAD_HOOK.set(hook);
+}
+
 /// Additional methods on [`WindowAttributes`] that are specific to Android.
 pub trait WindowAttributesExtAndroid {}
 
