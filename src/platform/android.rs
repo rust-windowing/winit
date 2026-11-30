@@ -116,14 +116,7 @@ impl ActiveEventLoopExtAndroid for ActiveEventLoop {
     }
 }
 
-/// Registers a function that is offered gamepad and joystick input before winit handles it:
-/// motion events whose source has the joystick class (sticks, triggers, hat) and key events
-/// whose source includes the gamepad bits (`Source::Gamepad`, 0x401). Key events from other
-/// sources, such as a keyboard's arrow keys, are never offered.
-///
-/// An event the hook returns `true` for is reported to Android as handled and produces no
-/// winit event; any other event is processed as usual. The hook runs on the event loop's
-/// thread. Only the first call takes effect.
+/// Registers a function that is offered gamepad and joystick input before winit handles it:.
 #[cfg(android_platform)]
 pub fn set_gamepad_hook(hook: fn(&activity::input::InputEvent<'_>) -> bool) {
     let _ = crate::platform_impl::GAMEPAD_HOOK.set(hook);
