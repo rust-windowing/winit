@@ -66,6 +66,8 @@ changelog entry.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
 - On Windows, fix incorrect detection of the system theme.
 - On Windows, fix events buffered during `WindowEvent::RedrawRequested` or
-  `ApplicationHandler::about_to_wait` being stranded until an unrelated OS
-  message wakes the event loop, and avoid blocking on wait after `exit()` is
-  called from `about_to_wait` or `can_create_surfaces`.
+  `ApplicationHandler::about_to_wait` being stranded until an unrelated OS message wakes the
+  event loop.
+- On Windows, avoid blocking after `exit()` is called from `about_to_wait` or
+  `can_create_surfaces`.
+- On Windows, prevent stale buffered events from leaking between event loop runs.
