@@ -74,3 +74,7 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+
+### Fixed
+
+- On Windows, fix the classic title bar and border flashing over a window as it leaves fullscreen.
