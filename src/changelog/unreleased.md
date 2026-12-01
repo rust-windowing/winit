@@ -39,3 +39,7 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Added
+
+- On Windows, add `WindowAttributesExtWindows::with_composited_fullscreen` to keep a borderless fullscreen window composed by DWM, which avoids a black frame on some graphics drivers as it enters or leaves fullscreen.
