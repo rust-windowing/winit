@@ -47,6 +47,7 @@ changelog entry.
 ### Added
 
 - Add `WindowType::Dialog` and `WindowAttributes::with_modal()`, implemented on Wayland, Windows and macOS. On Wayland, a normal window with the same parent is created if the compositor lacks `xdg-dialog-v1`.
+- On Windows, add `WindowAttributesWindows::with_composited_fullscreen` to keep a borderless fullscreen window composed by DWM, which avoids a black frame on some graphics drivers as it enters or leaves fullscreen.
 
 ### Changed
 

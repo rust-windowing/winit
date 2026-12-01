@@ -477,6 +477,7 @@ pub struct WindowAttributesWindows {
     pub(crate) title_text_color: Option<Color>,
     pub(crate) corner_preference: Option<CornerPreference>,
     pub(crate) use_system_wheel_speed: bool,
+    pub(crate) composited_fullscreen: bool,
 }
 
 impl Default for WindowAttributesWindows {
@@ -497,6 +498,7 @@ impl Default for WindowAttributesWindows {
             title_text_color: None,
             corner_preference: None,
             use_system_wheel_speed: true,
+            composited_fullscreen: false,
         }
     }
 }
@@ -627,6 +629,22 @@ impl WindowAttributesWindows {
     /// Supported starting with Windows 11 Build 22000.
     pub fn with_corner_preference(mut self, corners: CornerPreference) -> Self {
         self.corner_preference = Some(corners);
+        self
+    }
+
+    /// Keeps a window in borderless fullscreen composed by DWM.
+    ///
+    /// Some graphics drivers present a window that exactly covers its monitor directly, around
+    /// DWM, and switching to or from that can show a black frame as the window enters or leaves
+    /// fullscreen. With this set, a window in [`Fullscreen::Borderless`] is made one pixel larger
+    /// than its monitor, past an edge that no other monitor shows, so that DWM composes it like
+    /// any other window. The taskbar still hides.
+    ///
+    /// Composing gives up the lower latency of direct presentation, so this is off by default.
+    ///
+    /// [`Fullscreen::Borderless`]: winit_core::monitor::Fullscreen::Borderless
+    pub fn with_composited_fullscreen(mut self, composited: bool) -> Self {
+        self.composited_fullscreen = composited;
         self
     }
 

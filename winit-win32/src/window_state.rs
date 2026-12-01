@@ -46,6 +46,7 @@ pub(crate) struct WindowState {
 
     pub modifiers_state: ModifiersState,
     pub fullscreen: Option<Fullscreen>,
+    pub composited_fullscreen: bool,
     pub current_theme: Theme,
     pub preferred_theme: Option<Theme>,
 
@@ -186,7 +187,7 @@ pub enum ImeState {
 impl WindowState {
     pub(crate) fn new(
         attributes: &WindowAttributes,
-        _win_attributes: &WindowAttributesWindows,
+        win_attributes: &WindowAttributesWindows,
         scale_factor: f64,
         current_theme: Theme,
         preferred_theme: Option<Theme>,
@@ -214,6 +215,7 @@ impl WindowState {
 
             modifiers_state: ModifiersState::default(),
             fullscreen: None,
+            composited_fullscreen: win_attributes.composited_fullscreen,
             current_theme,
             preferred_theme,
             window_flags: WindowFlags::empty(),

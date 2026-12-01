@@ -1461,6 +1461,7 @@ unsafe fn public_window_callback_inner(
         },
         WM_WINDOWPOSCHANGING => {
             let mut window_state = userdata.window_state_lock();
+            let composited_fullscreen = window_state.composited_fullscreen;
             if let Some(ref mut fullscreen) = window_state.fullscreen {
                 let window_pos = unsafe { &mut *(lparam as *mut WINDOWPOS) };
                 let new_rect = RECT {
@@ -1522,6 +1523,10 @@ unsafe fn public_window_callback_inner(
                                 *fullscreen_monitor = Some(CoreMonitorHandle(Arc::new(
                                     MonitorHandle::new(new_monitor),
                                 )));
+                            }
+                            if composited_fullscreen {
+                                // Under `SWP_NOMOVE`, `new_rect` starts where the window is now.
+                                monitor::keep_composited(window_pos, (new_rect.left, new_rect.top));
                             }
                         },
                         Fullscreen::Exclusive(monitor, _) => {
