@@ -29,7 +29,7 @@ use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::shape::{ConnectionExt as ShapeExt, SK, SO};
 use x11rb::protocol::sync::{ConnectionExt as _, Int64};
 use x11rb::protocol::xproto::{self, ClipOrdering, ConnectionExt as _, Rectangle};
-use x11rb::protocol::{randr, xinput};
+use x11rb::protocol::{ErrorKind, randr, xinput};
 
 use crate::atoms::{
     _GTK_THEME_VARIANT, _NET_ACTIVE_WINDOW, _NET_WM_ICON, _NET_WM_MOVERESIZE, _NET_WM_NAME,
@@ -440,6 +440,7 @@ pub struct UnownedWindow {
     #[allow(dead_code)]
     screen_id: i32, // never changes
     sync_counter_id: Option<NonZeroU32>, // never changes
+    initial_surface_size: (u32, u32),   // never changes
     selected_cursor: Mutex<SelectedCursor>,
     cursor_grabbed_mode: Mutex<CursorGrabMode>,
     #[allow(clippy::mutex_atomic)]
@@ -667,6 +668,7 @@ impl UnownedWindow {
             root,
             screen_id,
             sync_counter_id: None,
+            initial_surface_size: dimensions,
             selected_cursor: Default::default(),
             cursor_grabbed_mode: Mutex::new(CursorGrabMode::None),
             cursor_visible: Mutex::new(true),
@@ -1599,12 +1601,16 @@ impl UnownedWindow {
     }
 
     pub(crate) fn surface_size_physical(&self) -> (u32, u32) {
-        // This should be okay to unwrap since the only error XGetGeometry can return
-        // is BadWindow, and if the window handle is bad we have bigger problems.
-        self.xconn
-            .get_geometry(self.xwindow)
-            .map(|geo| (geo.width.into(), geo.height.into()))
-            .unwrap()
+        match self.xconn.get_geometry(self.xwindow) {
+            Ok(geo) => (geo.width.into(), geo.height.into()),
+            // Another client can destroy the window at any time, and the application only learns
+            // about that once `DestroyNotify` is delivered, so report the last known size. The
+            // window still has its initial size if no `ConfigureNotify` was received for it.
+            Err(X11Error::X11(err)) if err.error_kind == ErrorKind::Drawable => {
+                self.shared_state_lock().size.unwrap_or(self.initial_surface_size)
+            },
+            Err(err) => panic!("Failed to get window geometry: {err}"),
+        }
     }
 
     #[inline]
