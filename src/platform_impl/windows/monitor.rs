@@ -5,10 +5,11 @@ use std::{io, mem, ptr};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, EnumDisplaySettingsExW, GetMonitorInfoW, MonitorFromPoint,
-    MonitorFromWindow, DEVMODEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
-    ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY,
+    MonitorFromRect, MonitorFromWindow, DEVMODEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
+    DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS};
 
 use super::util::decode_wide;
 use crate::dpi::{PhysicalPosition, PhysicalSize};
@@ -252,5 +253,91 @@ impl MonitorHandle {
         }
 
         modes.into_iter().map(mod_map)
+    }
+}
+
+/// Grows a window about to cover its monitor exactly by one pixel, past an edge no other monitor
+/// shows, so that DWM keeps composing it instead of presenting it directly.
+///
+/// `position` is where the window is now, which it keeps under `SWP_NOMOVE`.
+pub(crate) fn keep_composited(window_pos: &mut WINDOWPOS, position: (i32, i32)) {
+    if window_pos.flags & SWP_NOSIZE != 0 {
+        return;
+    }
+    let nomove = window_pos.flags & SWP_NOMOVE != 0;
+    let (left, top) = if nomove { position } else { (window_pos.x, window_pos.y) };
+    let rect = RECT { left, top, right: left + window_pos.cx, bottom: top + window_pos.cy };
+    if let Some(grown) = past_the_monitor(rect) {
+        window_pos.x = grown.left;
+        window_pos.y = grown.top;
+        window_pos.cx = grown.right - grown.left;
+        window_pos.cy = grown.bottom - grown.top;
+        window_pos.flags &= !SWP_NOMOVE;
+    }
+}
+
+/// The rectangle to take instead of `rect` when `rect` is exactly a monitor.
+fn past_the_monitor(rect: RECT) -> Option<RECT> {
+    let hmonitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+    if hmonitor == 0 {
+        return None;
+    }
+    let monitor = get_monitor_info(hmonitor).ok()?.monitorInfo.rcMonitor;
+    if (rect.left, rect.top, rect.right, rect.bottom)
+        != (monitor.left, monitor.top, monitor.right, monitor.bottom)
+    {
+        return None;
+    }
+    one_pixel_past(rect, |strip| unsafe { MonitorFromRect(strip, MONITOR_DEFAULTTONULL) } != 0)
+}
+
+/// `rect` grown by one pixel on its first side (bottom, top, right, left) where the strip of
+/// pixels just outside it is not `shown`.
+fn one_pixel_past(rect: RECT, shown: impl Fn(&RECT) -> bool) -> Option<RECT> {
+    let RECT { left, top, right, bottom } = rect;
+    [
+        (RECT { top: bottom, bottom: bottom + 1, ..rect }, RECT { bottom: bottom + 1, ..rect }),
+        (RECT { top: top - 1, bottom: top, ..rect }, RECT { top: top - 1, ..rect }),
+        (RECT { left: right, right: right + 1, ..rect }, RECT { right: right + 1, ..rect }),
+        (RECT { left: left - 1, right: left, ..rect }, RECT { left: left - 1, ..rect }),
+    ]
+    .into_iter()
+    .find(|(strip, _)| !shown(strip))
+    .map(|(_, grown)| grown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edges(rect: Option<RECT>) -> Option<(i32, i32, i32, i32)> {
+        rect.map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
+    }
+
+    #[test]
+    fn a_monitor_sized_rect_grows_past_a_free_edge() {
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        // Alone: past the bottom.
+        assert_eq!(edges(one_pixel_past(monitor, |_| false)), Some((0, 0, 1920, 1081)));
+        // A monitor below shows that pixel: past the top instead.
+        let below = |strip: &RECT| strip.top >= 1080;
+        assert_eq!(edges(one_pixel_past(monitor, below)), Some((0, -1, 1920, 1080)));
+        // Monitors below and above: past the right.
+        let stacked = |strip: &RECT| strip.top >= 1080 || strip.bottom <= 0;
+        assert_eq!(edges(one_pixel_past(monitor, stacked)), Some((0, 0, 1921, 1080)));
+        // And one to the right: past the left.
+        let left_free = |strip: &RECT| strip.right > 0;
+        assert_eq!(edges(one_pixel_past(monitor, left_free)), Some((-1, 0, 1920, 1080)));
+        // Monitors all round: nowhere to go.
+        assert_eq!(edges(one_pixel_past(monitor, |_| true)), None);
+    }
+
+    #[test]
+    fn only_a_rect_that_is_exactly_a_monitor_grows() {
+        let monitor = get_monitor_info(primary_monitor().hmonitor()).unwrap().monitorInfo.rcMonitor;
+        let size = |rect: RECT| (rect.right - rect.left) + (rect.bottom - rect.top);
+        let grown = past_the_monitor(monitor).expect("the primary monitor has a free edge");
+        assert_eq!(size(grown), size(monitor) + 1);
+        assert!(past_the_monitor(RECT { right: monitor.right - 1, ..monitor }).is_none());
     }
 }

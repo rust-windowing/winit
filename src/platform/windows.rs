@@ -535,6 +535,19 @@ pub trait WindowAttributesExtWindows {
     ///
     /// Supported starting with Windows 11 Build 22000.
     fn with_corner_preference(self, corners: CornerPreference) -> Self;
+
+    /// Keeps a window in borderless fullscreen composed by DWM.
+    ///
+    /// Some graphics drivers present a window that exactly covers its monitor directly, around
+    /// DWM, and switching to or from that can show a black frame as the window enters or leaves
+    /// fullscreen. With this set, a window in [`Fullscreen::Borderless`] is made one pixel larger
+    /// than its monitor, past an edge that no other monitor shows, so that DWM composes it like
+    /// any other window. The taskbar still hides.
+    ///
+    /// Composing gives up the lower latency of direct presentation, so this is off by default.
+    ///
+    /// [`Fullscreen::Borderless`]: crate::window::Fullscreen::Borderless
+    fn with_composited_fullscreen(self, composited: bool) -> Self;
 }
 
 impl WindowAttributesExtWindows for WindowAttributes {
@@ -619,6 +632,12 @@ impl WindowAttributesExtWindows for WindowAttributes {
     #[inline]
     fn with_corner_preference(mut self, corners: CornerPreference) -> Self {
         self.platform_specific.corner_preference = Some(corners);
+        self
+    }
+
+    #[inline]
+    fn with_composited_fullscreen(mut self, composited: bool) -> Self {
+        self.platform_specific.composited_fullscreen = composited;
         self
     }
 }
