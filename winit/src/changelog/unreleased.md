@@ -65,3 +65,4 @@ changelog entry.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
 - On Windows, fix incorrect detection of the system theme.
+- On Windows, fix the classic title bar and border flashing over a window as it leaves fullscreen.

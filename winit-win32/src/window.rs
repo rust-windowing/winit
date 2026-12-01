@@ -14,9 +14,9 @@ use tracing::warn;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE,
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_ENABLED, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CDS_FULLSCREEN, ChangeDisplaySettingsExW, ClientToScreen, CreateRectRgn, CreateSolidBrush,
@@ -1615,6 +1615,10 @@ impl InitData<'_> {
     pub unsafe fn on_create(&mut self) {
         let win = self.window.as_mut().expect("failed window creation");
 
+        if !self.window_flags.intersects(WindowFlags::CHILD | WindowFlags::POPUP) {
+            keep_frame_with_compositor(win.hwnd());
+        }
+
         // making the window transparent
         if self.attributes.transparent && !self.win_attributes.no_redirection_bitmap {
             // Empty region for the blur effect, so the window is fully transparent
@@ -2005,6 +2009,29 @@ pub(crate) unsafe fn set_skip_taskbar(hwnd: HWND, skip: bool) {
     });
 }
 
+/// Leave drawing the window frame to DWM at all times.
+///
+/// By default DWM decides this from the window style, and draws the frame only while the window
+/// has `WS_CAPTION`. Fullscreen removes it, so DWM hands the frame back to the window, and takes it
+/// again only a moment after fullscreen ends. In between, `DefWindowProcW` paints the classic
+/// caption and border over the window. Windows other than popups and child windows otherwise
+/// always have `WS_CAPTION` (undecorated ones hide it through `WM_NCCALCSIZE`), so this changes
+/// nothing while it is there.
+fn keep_frame_with_compositor(hwnd: HWND) {
+    let policy = DWMNCRP_ENABLED;
+    let hr = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY as u32,
+            &policy as *const _ as _,
+            mem::size_of_val(&policy) as _,
+        )
+    };
+    if hr < 0 {
+        warn!("Setting the non-client rendering policy failed. HRESULT Code: 0x{:X}", hr);
+    }
+}
+
 unsafe fn force_window_active(handle: HWND) {
     // In some situation, calling SetForegroundWindow could not bring up the window,
     // This is a little hack which can "steal" the foreground window permission
@@ -2043,4 +2070,63 @@ unsafe fn force_window_active(handle: HWND) {
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), mem::size_of::<INPUT>() as i32) };
 
     unsafe { SetForegroundWindow(handle) };
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_NCRENDERING_ENABLED, DwmGetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE, SetWindowLongW,
+        WS_OVERLAPPEDWINDOW, WS_POPUP,
+    };
+
+    use super::*;
+
+    /// Whether DWM still draws the frame of a window that loses `WS_CAPTION`, as fullscreen does.
+    fn framed_after_caption_goes(keep_frame: bool) -> bool {
+        let class = util::encode_wide("STATIC");
+        // Never shown: a hidden window reports the same.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                10,
+                10,
+                200,
+                200,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        if keep_frame {
+            keep_frame_with_compositor(hwnd);
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        let mut enabled = 0i32;
+        let hr = unsafe {
+            SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP as i32);
+            SetWindowPos(hwnd, ptr::null_mut(), 0, 0, 0, 0, flags);
+            let hr = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_ENABLED as u32,
+                &mut enabled as *mut _ as _,
+                mem::size_of_val(&enabled) as _,
+            );
+            DestroyWindow(hwnd);
+            hr
+        };
+        assert!(hr >= 0, "DwmGetWindowAttribute failed. HRESULT Code: 0x{:X}", hr);
+        enabled != 0
+    }
+
+    #[test]
+    fn dwm_keeps_the_frame_when_the_caption_goes() {
+        assert!(!framed_after_caption_goes(false), "the frame goes back to the window");
+        assert!(framed_after_caption_goes(true), "the frame stays with DWM");
+    }
 }
