@@ -70,5 +70,7 @@ changelog entry.
 - Fix `RgbaIcon::new` and `CustomCursorSource::from_rgba` rejecting every valid
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
+- On macOS, fix panic in `MonitorHandle::current_video_mode` and
+  `MonitorHandle::video_modes` when the monitor has been disconnected.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
 - On Windows, fix incorrect detection of the system theme.
