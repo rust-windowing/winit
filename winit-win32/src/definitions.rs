@@ -212,6 +212,9 @@ pub const IID_IDataObject: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_0000
 /// Defined in `oleidl.h`.
 pub const IID_IDropSource: GUID = GUID::from_u128(0x00000121_0000_0000_c000_000000000046);
 
+/// Defined in `oleidl.h`.
+pub const IID_IDropTarget: GUID = GUID::from_u128(0x00000122_0000_0000_c000_000000000046);
+
 /// Defined in `objidl.h`.
 pub const IID_IEnumFORMATETC: GUID = GUID::from_u128(0x00000103_0000_0000_c000_000000000046);
 
