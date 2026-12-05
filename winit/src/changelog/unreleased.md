@@ -74,3 +74,9 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On Windows, fix events buffered during `WindowEvent::RedrawRequested` or
+  `ApplicationHandler::about_to_wait` being stranded until an unrelated OS message wakes the
+  event loop.
+- On Windows, avoid blocking after `exit()` is called from `about_to_wait` or
+  `can_create_surfaces`.
+- On Windows, prevent stale buffered events from leaking between event loop runs.
