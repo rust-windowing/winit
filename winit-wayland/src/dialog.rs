@@ -36,6 +36,7 @@ impl Dialog {
         let monitors = state.monitors.clone();
         let xdg_activation =
             state.xdg_activation.as_ref().map(|activation_state| activation_state.global().clone());
+        let system_bell = state.system_bell.as_ref().map(|bell_state| bell_state.global().clone());
 
         let Some(parent) = crate::Window::parent_from_attributes(&state, &attributes)? else {
             return Err(InvalidInput::new("Dialog without a parent is not supported").into());
@@ -98,6 +99,7 @@ impl Dialog {
                     event_loop_awakener,
                     window_events_sink,
                     xdg_activation,
+                    system_bell,
                     attention_requested: Arc::new(AtomicBool::new(false)),
                     compositor: state.compositor_state.clone(),
                 },
