@@ -56,6 +56,20 @@ pub fn raw_button(event: &MouseEvent) -> Option<u16> {
     }
 }
 
+/// Converts a button from [`raw_button()`] into its flag in [`pointer_buttons()`].
+pub fn button_flag(button: u16) -> ButtonsState {
+    // https://www.w3.org/TR/pointerevents3/#the-button-property
+    match button {
+        0 => ButtonsState::LEFT,
+        1 => ButtonsState::MIDDLE,
+        2 => ButtonsState::RIGHT,
+        3 => ButtonsState::BACK,
+        4 => ButtonsState::FORWARD,
+        5 => ButtonsState::ERASER,
+        _ => ButtonsState::empty(),
+    }
+}
+
 pub fn mouse_button(button: u16) -> ButtonSource {
     match button {
         0 => MouseButton::Left.into(),
@@ -358,4 +372,27 @@ pub fn has_coalesced_events_support(event: &PointerEvent) -> bool {
             !support.has_get_coalesced_events().is_undefined()
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_flags_match_buttons_property() {
+        assert_eq!(button_flag(0), ButtonsState::LEFT);
+        assert_eq!(button_flag(1), ButtonsState::MIDDLE);
+        assert_eq!(button_flag(2), ButtonsState::RIGHT);
+        assert_eq!(button_flag(3), ButtonsState::BACK);
+        assert_eq!(button_flag(4), ButtonsState::FORWARD);
+        assert_eq!(button_flag(5), ButtonsState::ERASER);
+    }
+
+    #[test]
+    fn chorded_release_is_not_pressed() {
+        // The left button is released while the right button is still held.
+        let buttons = ButtonsState::RIGHT;
+        assert!(!buttons.contains(button_flag(0)));
+        assert!(buttons.contains(button_flag(2)));
+    }
 }

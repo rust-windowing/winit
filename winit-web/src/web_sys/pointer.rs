@@ -7,7 +7,7 @@ use winit_core::event::{ButtonSource, DeviceId, ElementState, PointerKind, Point
 use winit_core::keyboard::ModifiersState;
 
 use super::canvas::Common;
-use super::event::{self, ButtonsState};
+use super::event;
 use super::event_handle::EventListenerHandle;
 use crate::event::mkdid;
 
@@ -207,13 +207,12 @@ impl PointerHandler {
                         let _ = canvas.focus();
                     }
 
-                    let state = if event::pointer_buttons(&event)
-                        .contains(ButtonsState::from_bits_retain(button))
-                    {
-                        ElementState::Pressed
-                    } else {
-                        ElementState::Released
-                    };
+                    let state =
+                        if event::pointer_buttons(&event).contains(event::button_flag(button)) {
+                            ElementState::Pressed
+                        } else {
+                            ElementState::Released
+                        };
 
                     let button = match event::pointer_source(&event, kind) {
                         PointerSource::Mouse => event::mouse_button(button),
