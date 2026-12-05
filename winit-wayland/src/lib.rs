@@ -39,6 +39,7 @@ macro_rules! os_error {
 }
 
 mod data_transfer;
+mod dialog;
 mod event_loop;
 mod output;
 mod popup;
@@ -51,6 +52,7 @@ pub use self::data_transfer::{DataOffer, DragSource, MimeData, MimeType};
 pub use self::event_loop::{ActiveEventLoop, EventLoop};
 pub use self::popup::Popup;
 pub use self::window::Window;
+use crate::dialog::Dialog;
 
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
@@ -94,7 +96,10 @@ pub trait WindowExtWayland {
 impl WindowExtWayland for dyn CoreWindow + '_ {
     #[inline]
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
-        self.cast_ref::<Window>()?.xdg_toplevel()
+        if let Some(window) = self.cast_ref::<Window>() {
+            return window.xdg_toplevel();
+        }
+        self.cast_ref::<Dialog>()?.xdg_toplevel()
     }
 }
 
@@ -190,15 +195,16 @@ fn image_to_buffer(
 ) -> Result<Buffer, CreateBufferError> {
     let (buffer, canvas) = pool.create_buffer(width, height, 4 * width, format)?;
 
-    for (canvas_chunk, rgba) in canvas.chunks_exact_mut(4).zip(data.chunks_exact(4)) {
+    let data_chunks = data.as_chunks::<4>();
+    let canvas_chunks = canvas.as_chunks_mut::<4>();
+    for (canvas_chunk, rgba) in canvas_chunks.0.iter_mut().zip(data_chunks.0.iter()) {
         // Alpha in buffer is premultiplied.
         let alpha = rgba[3] as f32 / 255.;
         let r = (rgba[0] as f32 * alpha) as u32;
         let g = (rgba[1] as f32 * alpha) as u32;
         let b = (rgba[2] as f32 * alpha) as u32;
         let color = ((rgba[3] as u32) << 24) + (r << 16) + (g << 8) + b;
-        let array: &mut [u8; 4] = canvas_chunk.try_into().unwrap();
-        *array = color.to_le_bytes();
+        *canvas_chunk = color.to_le_bytes();
     }
 
     Ok(buffer)

@@ -13,7 +13,7 @@ use super::create_sctk_adwaita_config;
 use super::{WindowState, WindowType, WinitFrame};
 
 impl WindowState {
-    pub fn configure_popup(&mut self, configure: PopupConfigure) -> bool {
+    pub fn configure_popup(&mut self, mut configure: PopupConfigure) -> bool {
         // NOTE: when using fractional scaling or wl_compositor@v6 the scaling
         // should be delivered before the first configure, thus apply it to
         // properly scale the physical sizes provided by the users.
@@ -28,8 +28,11 @@ impl WindowState {
             LogicalSize { width: configure.width as u32, height: configure.height as u32 };
 
         // NOTE: Set the configure before doing a resize, since we query it during it.
-        if let WindowType::Popup { last_configure, .. } = &mut self.window {
+        if let WindowType::Popup { last_configure, parent_origin, .. } = &mut self.window {
             let kind = configure.kind.clone();
+            // Consider the frame
+            configure.position.0 += parent_origin.x;
+            configure.position.1 += parent_origin.y;
             *last_configure = Some(configure);
 
             // Always resize on the initial configure to properly initialize the viewport
@@ -56,8 +59,8 @@ impl WindowState {
     /// Creates (or drops) the CSD frame per `configure`'s decoration mode, and computes the
     /// surface size to apply, accounting for borders, configure bounds, and resize increments.
     ///
-    /// Shared between `configure_window` and `configure_dialog`, since both configure an
-    /// `xdg_toplevel`-based surface from the same [`WindowConfigure`] event shape.
+    /// Used by [`Self::configure_xdg_toplevel`] to configure the `xdg_toplevel`-based `Window`
+    /// and `Dialog` surfaces from the same [`WindowConfigure`] event shape.
     fn configure_frame_and_size(
         &mut self,
         configure: &WindowConfigure,
@@ -155,30 +158,34 @@ impl WindowState {
             && !configure.is_maximized()
             && !configure.is_fullscreen()
             && !configure.is_tiled()
+            && let Some(increments) = self.resize_increments
         {
-            if let Some(increments) = self.resize_increments {
-                // We use min size as a base size for the increments, similar to how X11 does it.
-                //
-                // This ensures that we can always reach the min size and the increments are
-                // calculated from it.
-                let (delta_width, delta_height) = (
-                    new_size.width.saturating_sub(self.min_surface_size.width),
-                    new_size.height.saturating_sub(self.min_surface_size.height),
-                );
+            // We use min size as a base size for the increments, similar to how X11 does it.
+            //
+            // This ensures that we can always reach the min size and the increments are
+            // calculated from it.
+            let (delta_width, delta_height) = (
+                new_size.width.saturating_sub(self.min_surface_size.width),
+                new_size.height.saturating_sub(self.min_surface_size.height),
+            );
 
-                let width = self.min_surface_size.width
-                    + (delta_width / increments.width) * increments.width;
-                let height = self.min_surface_size.height
-                    + (delta_height / increments.height) * increments.height;
+            let width =
+                self.min_surface_size.width + (delta_width / increments.width) * increments.width;
+            let height = self.min_surface_size.height
+                + (delta_height / increments.height) * increments.height;
 
-                new_size = (width, height).into();
-            }
+            new_size = (width, height).into();
         }
 
         new_size
     }
 
-    pub fn configure_window(
+    /// Update the last-received configure and resize if necessary.
+    ///
+    /// Used for both `Window` and `Dialog`, since both are backed by an `xdg_toplevel` and
+    /// receive the same [`WindowConfigure`] event shape (unlike `Popup`, handled by
+    /// [`Self::configure_popup`]).
+    pub fn configure_xdg_toplevel(
         &mut self,
         configure: WindowConfigure,
         shm: &Shm,
@@ -187,33 +194,37 @@ impl WindowState {
         let new_size = self.configure_frame_and_size(&configure, shm, subcompositor);
 
         let new_state = configure.state;
-        if let WindowType::Window { last_configure, .. } = &mut self.window {
-            let old_state = last_configure.as_ref().map(|configure| configure.state);
+        let last_configure = match &mut self.window {
+            WindowType::Window { last_configure, .. }
+            | WindowType::Dialog { last_configure, .. } => last_configure,
+            WindowType::Popup { .. } => {
+                tracing::error!(
+                    "configure_xdg_toplevel called for a `Popup`. This should never happen, \
+                     because popups are configured through `configure_popup`"
+                );
+                return false;
+            },
+        };
 
-            let state_change_requires_resize = old_state
-                .map(|old_state| {
-                    !old_state
-                        .symmetric_difference(new_state)
-                        .difference(XdgWindowState::ACTIVATED | XdgWindowState::SUSPENDED)
-                        .is_empty()
-                })
-                // NOTE: `None` is present for the initial configure, thus we must always resize.
-                .unwrap_or(true);
+        let old_state = last_configure.as_ref().map(|configure| configure.state);
 
-            // NOTE: Set the configure before doing a resize, since we query it during it.
-            *last_configure = Some(configure);
+        let state_change_requires_resize = old_state
+            .map(|old_state| {
+                !old_state
+                    .symmetric_difference(new_state)
+                    .difference(XdgWindowState::ACTIVATED | XdgWindowState::SUSPENDED)
+                    .is_empty()
+            })
+            // NOTE: `None` is present for the initial configure, thus we must always resize.
+            .unwrap_or(true);
 
-            if state_change_requires_resize || new_size != self.surface_size() {
-                self.resize(new_size);
-                true
-            } else {
-                false
-            }
+        // NOTE: Set the configure before doing a resize, since we query it during it.
+        *last_configure = Some(configure);
+
+        if state_change_requires_resize || new_size != self.surface_size() {
+            self.resize(new_size);
+            true
         } else {
-            tracing::error!(
-                "configure_window called for window type unequal of `Window`. This should never \
-                 happen, because we start configuring with a `Window`"
-            );
             false
         }
     }

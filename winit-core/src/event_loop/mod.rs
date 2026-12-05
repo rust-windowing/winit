@@ -17,14 +17,15 @@ use crate::application::ApplicationHandler;
 use crate::cursor::{CustomCursor, CustomCursorSource};
 use crate::data_transfer::{DataTransfer, DataTransferId, DataTransferSend, TransferType};
 use crate::error::{
-    CreateWindowError, CustomCursorError, EventLoopError, NotSupportedError, TransferError,
+    CreateWindowError, CustomCursorError, EventLoopError, FetchError, NotSupportedError,
+    TransferError, UnknownTransfer,
 };
 use crate::icon::Icon;
 use crate::monitor::MonitorHandle;
 use crate::window::{Theme, Window, WindowAttributes, WindowId};
 
 /// Common methods to implement for the platform event loop.
-pub trait EventLoopProvider: fmt::Debug {
+pub trait EventLoopProvider: Any + fmt::Debug {
     /// Run the event loop with the given application on the calling thread.
     ///
     /// The `app` is dropped when the event loop is shut down.
@@ -84,7 +85,40 @@ pub trait EventLoopProvider: fmt::Debug {
     ///
     /// The semantics of this function is defined by the target platform. Consult the implementor
     /// docs for details.
-    fn run_app<A: ApplicationHandler + 'static>(self, app: A) -> Result<(), EventLoopError>;
+    fn run_app(self: Box<Self>, app: Box<dyn ApplicationHandler>) -> Result<(), EventLoopError>;
+
+    /// Access the event-pumping extension, where available.
+    #[inline(always)]
+    fn pump_events_ext(&mut self) -> Option<&mut dyn pump_events::EventLoopExtPumpEvents> {
+        None
+    }
+
+    /// Access the run-on-demand extension, where available.
+    #[inline(always)]
+    fn run_on_demand_ext(&mut self) -> Option<&mut dyn run_on_demand::EventLoopExtRunOnDemand> {
+        None
+    }
+
+    /// Convert into an event loop that registers callbacks with the system event loop.
+    ///
+    /// Returns `Err(self)` when unsupported.
+    fn into_register(
+        self: Box<Self>,
+    ) -> Result<Box<dyn register::EventLoopExtRegister>, Box<dyn EventLoopProvider>>;
+
+    /// Convert into an event loop whose execution never returns.
+    ///
+    /// Returns `Err(self)` when unsupported.
+    fn into_never_return(
+        self: Box<Self>,
+    ) -> Result<Box<dyn never_return::EventLoopExtNeverReturn>, Box<dyn EventLoopProvider>>;
+
+    /// Access the underlying pollable file descriptor, where available.
+    #[cfg(unix)]
+    #[inline(always)]
+    fn as_fd_ext(&self) -> Option<&dyn std::os::fd::AsFd> {
+        None
+    }
 
     /// Creates an [`EventLoopProxy`] that can be used to dispatch user events
     /// to the main event loop, possibly from another thread.
@@ -94,6 +128,9 @@ pub trait EventLoopProvider: fmt::Debug {
     ///
     /// See the [`OwnedDisplayHandle`] type for more information.
     fn owned_display_handle(&self) -> OwnedDisplayHandle;
+
+    /// Get the raw-window-handle handle.
+    fn rwh_06_handle(&self) -> &dyn HasDisplayHandle;
 
     /// Change if or when [`DeviceEvent`]s are captured.
     ///
@@ -111,6 +148,14 @@ pub trait EventLoopProvider: fmt::Debug {
         custom_cursor: CustomCursorSource,
     ) -> Result<CustomCursor, CustomCursorError>;
 }
+
+impl HasDisplayHandle for dyn EventLoopProvider + '_ {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.rwh_06_handle().display_handle()
+    }
+}
+
+impl_dyn_casting!(EventLoopProvider);
 
 pub trait ActiveEventLoop: Any + fmt::Debug {
     /// Creates an [`EventLoopProxy`] that can be used to dispatch user events
@@ -212,32 +257,34 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
 
     /// Request to fetch a type from a [data transfer](crate::data_transfer::DataTransfer).
     ///
-    /// This may be called multiple times on the same [`DataTransferId`] with different types,
-    /// and may be called at any point during the drag operation, including during handling the
-    /// [`DragDropped`](crate::event::WindowEvent::DragDropped) event. After that event has been
-    /// received, though, the data transfer is not guaranteed to be available. The data is
-    /// _not_ guaranteed to be available during (or after) handling of
+    /// This may be called multiple times on the same [`DataTransferId`] with different types.
+    ///
+    /// For drag-and-drop transfers this may be called at any point during the drag operation,
+    /// including during handling the [`DragDropped`](crate::event::WindowEvent::DragDropped) event.
+    /// After that event has been received, though, the data transfer is not guaranteed to be
+    /// available. The data is _not_ guaranteed to be available during (or after) handling of
     /// [`DragLeft](crate::event::WindowEvent::DragLeft).
     ///
     /// Once available, the data will be supplied to the application with the
-    /// [`DataTransferReceived`](crate::event::WindowEvent::DataTransferReceived) event.
+    /// [`DataTransferReceived`](crate::event::WindowEvent::DataTransferReceived) event. For
+    /// drag-and-drop transfers, this is sent to the window receiving the drag-and-drop; for
+    /// clipboard requests, this is sent to the window which has focus at the time this method is
+    /// called (this method fails if no such window can be determined).
     fn fetch_data_transfer(
         &self,
         id: DataTransferId,
         type_: &dyn TransferType,
-    ) -> Result<AsyncRequestSerial, TransferError> {
-        let _ = id;
+    ) -> Result<AsyncRequestSerial, FetchError> {
         let _ = type_;
-        Err(DATA_TRANSFER_NOT_SUPPORTED)
+        Err(FetchError::UnknownTransfer(id))
     }
 
     /// Get a [data transfer](DataTransfer) by its ID.
     ///
     /// If the ID is invalid (e.g. if the lifetime of the data transfer has expired), this will
     /// return an error.
-    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, TransferError> {
-        let _ = id;
-        Err(DATA_TRANSFER_NOT_SUPPORTED)
+    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, UnknownTransfer> {
+        Err(UnknownTransfer(id))
     }
 
     /// Set a given set of `DndAction`s as the valid actions for the given [`DataTransferId`],
@@ -263,10 +310,9 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
         &self,
         id: DataTransferId,
         actions: &[DndAction],
-    ) -> Result<(), TransferError> {
-        let _ = id;
+    ) -> Result<(), UnknownTransfer> {
         let _ = actions;
-        Err(DATA_TRANSFER_NOT_SUPPORTED)
+        Err(UnknownTransfer(id))
     }
 
     /// Initiate a new drag-and-drop operation.
@@ -334,8 +380,8 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///
     /// As the clipboard is not tied to a window, the resulting
     /// [`DataTransferReceived`](crate::event::WindowEvent::DataTransferReceived)
-    /// event is delivered to the focused window, or to an unspecified window
-    /// if focus could not be determined.
+    /// event is delivered to the window focused at the time [`Self::fetch_data_transfer`] is
+    /// called.
     ///
     /// The ID is only valid until the clipboard contents change.
     fn clipboard(&self) -> Result<Option<DataTransferId>, TransferError> {

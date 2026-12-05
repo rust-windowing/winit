@@ -69,13 +69,17 @@ use winit_core::data_transfer::{
     DataTransfer, DataTransferId, DataTransferSend, TransferType, TypedData,
 };
 use winit_core::error::{
-    CreateWindowError, CustomCursorError, EventLoopError, NotSupportedError, TransferError,
+    CreateWindowError, CustomCursorError, EventLoopError, FetchError, NotSupportedError,
+    TransferError, UnknownTransfer,
 };
 use winit_core::event::{
     DeviceEvent, DeviceId, FingerId, Force, Ime, RawKeyEvent, ScrollSource, SurfaceSizeWriter,
     TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt, TouchPhase, WindowEvent,
 };
-use winit_core::event_loop::pump_events::PumpStatus;
+use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
+use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit_core::event_loop::register::EventLoopExtRegister;
+use winit_core::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit_core::event_loop::{
     ActiveEventLoop as RootActiveEventLoop, AsyncRequestSerial, ControlFlow, DeviceEvents,
     DndAction, DragIcon, EventLoopProvider, EventLoopProxy as RootEventLoopProxy,
@@ -257,71 +261,6 @@ impl EventLoop {
         ActiveEventLoop::from_ref(&self.runner)
     }
 
-    pub fn run_app_on_demand<A: ApplicationHandler>(
-        &mut self,
-        mut app: A,
-    ) -> Result<(), EventLoopError> {
-        self.runner.clear_exit();
-
-        // SAFETY: The resetter is not leaked.
-        let _app_resetter = unsafe { self.runner.set_app(&mut app) };
-
-        let exit_code = loop {
-            self.wait_for_messages(None);
-            // wait_for_messages calls user application before and after waiting
-            // so it may have decided to exit.
-            if let Some(code) = self.exit_code() {
-                break code;
-            }
-
-            self.dispatch_peeked_messages();
-
-            if let Some(code) = self.exit_code() {
-                break code;
-            }
-        };
-
-        self.runner.loop_destroyed();
-        self.runner.data_transfer().flush_clipboard_blocking();
-
-        self.runner.reset_runner();
-
-        if exit_code == 0 { Ok(()) } else { Err(EventLoopError::ExitFailure(exit_code)) }
-    }
-
-    pub fn pump_app_events<A: ApplicationHandler>(
-        &mut self,
-        timeout: Option<Duration>,
-        mut app: A,
-    ) -> PumpStatus {
-        // SAFETY: The resetter is not leaked.
-        let _app_resetter = unsafe { self.runner.set_app(&mut app) };
-
-        self.runner.wakeup();
-
-        if self.exit_code().is_none() {
-            self.wait_for_messages(timeout);
-        }
-        // wait_for_messages calls user application before and after waiting
-        // so it may have decided to exit.
-        if self.exit_code().is_none() {
-            self.dispatch_peeked_messages();
-        }
-
-        if let Some(code) = self.runner.exit_code() {
-            self.runner.loop_destroyed();
-            self.runner.data_transfer().flush_clipboard_blocking();
-
-            // Immediately reset the internal state for the loop to allow
-            // the loop to be run more than once.
-            self.runner.reset_runner();
-            PumpStatus::Exit(code)
-        } else {
-            self.runner.prepare_wait();
-            PumpStatus::Continue
-        }
-    }
-
     /// Waits until new event messages arrive to be peeked.
     /// Doesn't peek messages itself.
     ///
@@ -401,14 +340,36 @@ impl EventLoop {
 }
 
 impl EventLoopProvider for EventLoop {
-    fn run_app<A: ApplicationHandler + 'static>(
-        mut self,
-        mut app: A,
+    fn run_app(
+        mut self: Box<Self>,
+        mut app: Box<dyn ApplicationHandler>,
     ) -> Result<(), EventLoopError> {
-        let result = self.run_app_on_demand(&mut app);
-        // SAFETY: unsure that the state is dropped before the exit from the event loop.
+        let result = self.run_app_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
         drop(app);
         result
+    }
+
+    #[inline(always)]
+    fn pump_events_ext(&mut self) -> Option<&mut dyn EventLoopExtPumpEvents> {
+        Some(self)
+    }
+
+    #[inline(always)]
+    fn run_on_demand_ext(&mut self) -> Option<&mut dyn EventLoopExtRunOnDemand> {
+        Some(self)
+    }
+
+    fn into_register(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtRegister>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    fn into_never_return(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtNeverReturn>, Box<dyn EventLoopProvider>> {
+        Err(self)
     }
 
     fn create_proxy(&self) -> RootEventLoopProxy {
@@ -417,6 +378,10 @@ impl EventLoopProvider for EventLoop {
 
     fn owned_display_handle(&self) -> CoreOwnedDisplayHandle {
         self.window_target().owned_display_handle()
+    }
+
+    fn rwh_06_handle(&self) -> &dyn rwh_06::HasDisplayHandle {
+        self.window_target().rwh_06_handle()
     }
 
     fn listen_device_events(&self, allowed: DeviceEvents) {
@@ -432,6 +397,75 @@ impl EventLoopProvider for EventLoop {
         custom_cursor: CustomCursorSource,
     ) -> Result<CustomCursor, CustomCursorError> {
         self.window_target().create_custom_cursor(custom_cursor)
+    }
+}
+
+impl EventLoopExtPumpEvents for EventLoop {
+    fn pump_app_events(
+        &mut self,
+        timeout: Option<Duration>,
+        app: &mut dyn ApplicationHandler,
+    ) -> PumpStatus {
+        // SAFETY: The resetter is not leaked.
+        let _app_resetter = unsafe { self.runner.set_app(app) };
+
+        self.runner.wakeup();
+
+        if self.exit_code().is_none() {
+            self.wait_for_messages(timeout);
+        }
+        // wait_for_messages calls user application before and after waiting
+        // so it may have decided to exit.
+        if self.exit_code().is_none() {
+            self.dispatch_peeked_messages();
+        }
+
+        if let Some(code) = self.runner.exit_code() {
+            self.runner.loop_destroyed();
+            self.runner.data_transfer().flush_clipboard_blocking();
+
+            // Immediately reset the internal state for the loop to allow
+            // the loop to be run more than once.
+            self.runner.reset_runner();
+            PumpStatus::Exit(code)
+        } else {
+            self.runner.prepare_wait();
+            PumpStatus::Continue
+        }
+    }
+}
+
+impl EventLoopExtRunOnDemand for EventLoop {
+    fn run_app_on_demand(
+        &mut self,
+        app: &mut dyn ApplicationHandler,
+    ) -> Result<(), EventLoopError> {
+        self.runner.clear_exit();
+
+        // SAFETY: The resetter is not leaked.
+        let _app_resetter = unsafe { self.runner.set_app(app) };
+
+        let exit_code = loop {
+            self.wait_for_messages(None);
+            // wait_for_messages calls user application before and after waiting
+            // so it may have decided to exit.
+            if let Some(code) = self.exit_code() {
+                break code;
+            }
+
+            self.dispatch_peeked_messages();
+
+            if let Some(code) = self.exit_code() {
+                break code;
+            }
+        };
+
+        self.runner.loop_destroyed();
+        self.runner.data_transfer().flush_clipboard_blocking();
+
+        self.runner.reset_runner();
+
+        if exit_code == 0 { Ok(()) } else { Err(EventLoopError::ExitFailure(exit_code)) }
     }
 }
 
@@ -530,19 +564,22 @@ impl RootActiveEventLoop for ActiveEventLoop {
         &self,
         id: DataTransferId,
         type_: &dyn TransferType,
-    ) -> Result<AsyncRequestSerial, TransferError> {
+    ) -> Result<AsyncRequestSerial, FetchError> {
         let (data, window_id) = match self.0.data_transfer().drag_state(id) {
             Some(state) => (state.data.clone(), state.window_id),
             None => {
                 let data = self.0.data_transfer().clipboard_data(id)?;
-                let window_id = self.0.clipboard_window().ok_or(TransferError::Failed)?;
+                let window_id = self
+                    .0
+                    .clipboard_window()
+                    .ok_or_else(|| os_error!("unable to determine focused window"))?;
                 (data, window_id)
             },
         };
-        let hint = type_.hint().ok_or(TransferError::Failed)?;
+        let hint = type_.hint().ok_or(FetchError::TransferType)?;
         let typed_data = WinTypedData::new(data, hint)
             .map(|value| Arc::new(value) as Arc<dyn TypedData>)
-            .ok_or(TransferError::Failed)?;
+            .ok_or(FetchError::TransferType)?;
 
         let serial = AsyncRequestSerial::get();
 
@@ -554,7 +591,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
         Ok(serial)
     }
 
-    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, TransferError> {
+    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, UnknownTransfer> {
         if let Some(state) = self.0.data_transfer().drag_state(id) {
             return Ok(Box::new(WinDataTransfer::new(state.data.clone())));
         }
@@ -569,7 +606,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
             return Ok(None);
         }
 
-        Ok(Some(self.0.data_transfer().clipboard_transfer_id()))
+        self.0.data_transfer().clipboard_transfer_id().map(Some)
     }
 
     fn set_clipboard(&self, send_data: Box<dyn DataTransferSend>) -> Result<(), TransferError> {
@@ -590,11 +627,11 @@ impl RootActiveEventLoop for ActiveEventLoop {
         &self,
         id: DataTransferId,
         actions: &[DndAction],
-    ) -> Result<(), TransferError> {
+    ) -> Result<(), UnknownTransfer> {
         if self.0.data_transfer().set_valid_dnd_actions(id, actions) {
             Ok(())
         } else {
-            Err(TransferError::UnknownTransfer(id))
+            Err(UnknownTransfer(id))
         }
     }
 
@@ -731,12 +768,7 @@ fn dur2timeout(dur: Duration) -> u32 {
     // * Greater than u32::MAX milliseconds (50 days) is rounded up to INFINITE (never time out).
     dur.as_secs()
         .checked_mul(1000)
-        .and_then(|ms| ms.checked_add((dur.subsec_nanos() as u64) / 1_000_000))
-        .and_then(
-            |ms| {
-                if dur.subsec_nanos() % 1_000_000 > 0 { ms.checked_add(1) } else { Some(ms) }
-            },
-        )
+        .and_then(|ms| ms.checked_add((dur.subsec_nanos() as u64).div_ceil(1_000_000)))
         .map(|ms| if ms > u32::MAX as u64 { INFINITE } else { ms as u32 })
         .unwrap_or(INFINITE)
 }
@@ -1135,6 +1167,51 @@ unsafe fn lose_active_focus(window: HWND, userdata: &WindowData) {
     userdata.send_window_event(window, Focused(false));
 }
 
+/// When a modal dialog is moved, moves its (disabled) owner by the same delta, so the dialog keeps
+/// its position relative to the owner instead of the other way around.
+unsafe fn move_modal_owner(window: HWND, userdata: &WindowData, x: i32, y: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsZoomed};
+
+    let (owner, previous) = {
+        let mut state = userdata.window_state_lock();
+        let Some(owner) = state.modal_owner else { return };
+        // Minimized and maximized windows are placed by the system, don't drag the owner along.
+        // Their position isn't recorded either, so restoring them moves the owner by nothing.
+        if unsafe { IsIconic(window) } != 0 || unsafe { IsZoomed(window) } != 0 {
+            return;
+        }
+        let previous = state.last_outer_position.replace((x, y));
+        // Only drag the owner along while the dialog is shown and holds it disabled. The position
+        // is still recorded above, so moving a hidden dialog doesn't move the owner later on.
+        if !state.modal_owner_disabled {
+            return;
+        }
+        (owner as HWND, previous)
+    };
+
+    let Some((previous_x, previous_y)) = previous else { return };
+    let (dx, dy) = (x - previous_x, y - previous_y);
+    if (dx, dy) == (0, 0) || unsafe { IsZoomed(owner) } != 0 {
+        return;
+    }
+
+    let mut rect = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(owner, &mut rect) } == 0 {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            owner,
+            std::ptr::null_mut(),
+            rect.left + dx,
+            rect.top + dy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Repositions any anchored windows owned by `parent`. Win32 does not reposition owned windows
 /// when their owner moves (unlike Wayland subsurfaces or X11's override-redirect popups), so this
 /// has to be done manually whenever `parent` receives a `WM_WINDOWPOSCHANGED` that moved it.
@@ -1375,6 +1452,7 @@ unsafe fn public_window_callback_inner(
         WM_DESTROY => {
             use winit_core::event::WindowEvent::Destroyed;
             unsafe { RevokeDragDrop(window) };
+            crate::window::forget_modal_owner(&userdata.window_state);
             userdata.send_window_event(window, Destroyed);
             result = ProcResult::Value(0);
         },
@@ -1508,6 +1586,7 @@ unsafe fn public_window_callback_inner(
                     unsafe { PhysicalPosition::new((*windowpos).x, (*windowpos).y) };
                 userdata.send_window_event(window, Moved(physical_position));
 
+                unsafe { move_modal_owner(window, userdata, (*windowpos).x, (*windowpos).y) };
                 unsafe { reposition_owned_windows(window) };
             }
 
@@ -1663,26 +1742,25 @@ unsafe fn public_window_callback_inner(
 
                 // Google Japanese Input and ATOK have both flags, so
                 // first, receive composing result if exist.
-                if (lparam as u32 & GCS_RESULTSTR) != 0 {
-                    if let Some(text) = unsafe { ime_context.get_composed_text() } {
-                        userdata.window_state_lock().ime_state = ImeState::Enabled;
-                        userdata.send_window_event(window, WindowEvent::Ime(Ime::Commit(text)));
-                    }
+                if (lparam as u32 & GCS_RESULTSTR) != 0
+                    && let Some(text) = unsafe { ime_context.get_composed_text() }
+                {
+                    userdata.window_state_lock().ime_state = ImeState::Enabled;
+                    userdata.send_window_event(window, WindowEvent::Ime(Ime::Commit(text)));
                 }
 
                 // Next, receive preedit range for next composing if exist.
-                if (lparam as u32 & GCS_COMPSTR) != 0 {
-                    if let Some((text, first, last)) =
+                if (lparam as u32 & GCS_COMPSTR) != 0
+                    && let Some((text, first, last)) =
                         unsafe { ime_context.get_composing_text_and_cursor() }
-                    {
-                        userdata.window_state_lock().ime_state = ImeState::Preedit;
-                        let cursor_range = first.map(|f| (f, last.unwrap_or(f)));
+                {
+                    userdata.window_state_lock().ime_state = ImeState::Preedit;
+                    let cursor_range = first.map(|f| (f, last.unwrap_or(f)));
 
-                        userdata.send_window_event(
-                            window,
-                            WindowEvent::Ime(Ime::Preedit(text, cursor_range)),
-                        );
-                    }
+                    userdata.send_window_event(
+                        window,
+                        WindowEvent::Ime(Ime::Preedit(text, cursor_range)),
+                    );
                 }
             }
 
