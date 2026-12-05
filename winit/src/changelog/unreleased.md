@@ -74,3 +74,4 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On X11, fix `Window::surface_size` panicking when the window was destroyed by another client.
