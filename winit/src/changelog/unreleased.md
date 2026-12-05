@@ -71,4 +71,6 @@ changelog entry.
   RGBA buffer.
 - On macOS, fix text selected from the Character Viewer not producing an IME commit.
 - On Wayland, fix text not being copied to some application due to missing some mime types.
+- On macOS, fix SVGs not working with data transfer APIs.
+- On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
