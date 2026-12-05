@@ -52,7 +52,8 @@ use winit_core::window::WindowId;
 use crate::definitions::{
     IDataObject, IDataObjectVtbl, IDropSource, IDropSourceVtbl, IDropTarget, IDropTargetHelper,
     IDropTargetHelperVtbl, IDropTargetVtbl, IEnumFORMATETC, IEnumFORMATETCVtbl, IID_IDataObject,
-    IID_IDropSource, IID_IDropTargetHelper, IID_IEnumFORMATETC, IUnknown, IUnknownVtbl,
+    IID_IDropSource, IID_IDropTarget, IID_IDropTargetHelper, IID_IEnumFORMATETC, IUnknown,
+    IUnknownVtbl,
 };
 use crate::event_loop::EventLoopRunner;
 use crate::util;
@@ -459,15 +460,19 @@ impl FileDropHandler {
 
     // Implement IUnknown
     unsafe extern "system" fn QueryInterface(
-        _this: *mut IUnknown,
-        _riid: *const GUID,
-        _ppvObject: *mut *mut c_void,
+        this: *mut IUnknown,
+        riid: *const GUID,
+        ppvObject: *mut *mut c_void,
     ) -> HRESULT {
-        // This function doesn't appear to be required for an `IDropTarget`.
-        // An implementation would be nice however.
-        // Can't use `unimplemented` here as it's invalid to panic over an FFI boundary.
-        tracing::warn!("`QueryInterface` called, but it was unimplemented");
-        E_FAIL
+        let riid = unsafe { &*riid };
+        if guids_eq(riid, &IID_IUnknown) || guids_eq(riid, &IID_IDropTarget) {
+            unsafe { *ppvObject = this as *mut c_void };
+            unsafe { Self::AddRef(this) };
+            S_OK
+        } else {
+            unsafe { *ppvObject = std::ptr::null_mut() };
+            E_NOINTERFACE
+        }
     }
 
     unsafe extern "system" fn AddRef(this: *mut IUnknown) -> u32 {
@@ -1962,5 +1967,28 @@ mod tests {
         let end_fragment = parse_offset(&buf, "EndFragment");
         let fragment = std::str::from_utf8(&buf[start_fragment..end_fragment]).unwrap();
         assert_eq!(fragment, "<p>hi</p>");
+    }
+
+    #[test]
+    fn drop_target_query_interface() {
+        let runner = Rc::new(EventLoopRunner::new(0, std::ptr::null_mut()));
+        let mut handler = FileDropHandler::new(std::ptr::null_mut(), runner, Box::new(|_| {}));
+        let target = unsafe { handler.interface_unchecked_mut() } as *mut IDropTarget;
+        let this = target as *mut IUnknown;
+        let vtbl = unsafe { &(*(*target).lpVtbl).parent };
+
+        for iid in [IID_IUnknown, IID_IDropTarget] {
+            let mut object = std::ptr::null_mut();
+            let hr = unsafe { (vtbl.QueryInterface)(this, &iid, &mut object) };
+            assert_eq!(hr, S_OK);
+            assert_eq!(object, this as *mut c_void);
+            // `QueryInterface` added a reference, which we hand back.
+            assert_eq!(unsafe { (vtbl.Release)(this) }, 1);
+        }
+
+        let mut object = NonNull::<c_void>::dangling().as_ptr();
+        let hr = unsafe { (vtbl.QueryInterface)(this, &IID_IDataObject, &mut object) };
+        assert_eq!(hr, E_NOINTERFACE);
+        assert!(object.is_null());
     }
 }

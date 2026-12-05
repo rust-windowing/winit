@@ -74,3 +74,4 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On Windows, fix the drop target failing `QueryInterface` for `IUnknown` and `IDropTarget`.
