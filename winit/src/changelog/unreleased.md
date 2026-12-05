@@ -74,3 +74,4 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On Web, fix chorded mouse button presses and releases reporting the wrong `ElementState`.
