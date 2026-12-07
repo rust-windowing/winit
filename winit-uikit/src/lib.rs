@@ -75,6 +75,48 @@
 //! [rustc-ios]: https://doc.rust-lang.org/rustc/platform-support/apple-ios.html
 //! [cargo-xcode-script]: https://gitlab.com/kornelski/cargo-xcode/-/blob/main/src/xcodebuild.sh
 //!
+//! ## Scene-based life cycle
+//!
+//! Applications built with the iOS 27 SDK must adopt UIKit's [scene-based life cycle][tn3187],
+//! otherwise they fail to launch. To adopt it, declare a `UIApplicationSceneManifest` in your
+//! `Info.plist`:
+//!
+//! ```xml
+//! <key>UIApplicationSceneManifest</key>
+//! <dict>
+//!     <key>UIApplicationSupportsMultipleScenes</key>
+//!     <false/>
+//!     <key>UISceneConfigurations</key>
+//!     <dict>
+//!         <key>UIWindowSceneSessionRoleApplication</key>
+//!         <array>
+//!             <dict>
+//!                 <key>UISceneConfigurationName</key>
+//!                 <string>Default</string>
+//!             </dict>
+//!         </array>
+//!     </dict>
+//! </dict>
+//! ```
+//!
+//! Winit doesn't need a scene delegate, but you may name your own with `UISceneDelegateClassName`.
+//!
+//! With the manifest, UIKit connects the application's window scene shortly after launching, and
+//! windows are placed in that scene. Winit therefore calls [`can_create_surfaces()`] once the scene
+//! has connected instead of right after [`StartCause::Init`], and [`destroy_surfaces()`] once the
+//! last scene has disconnected. Windows created while no scene is connected, and windows whose
+//! scene disconnected, are shown once a scene connects.
+//!
+//! Winit doesn't support showing windows on other screens with scenes, that would need a scene per
+//! screen. Fullscreen requests for another screen use the scene's screen instead.
+//!
+//! Without the manifest, Winit uses the older application-based life cycle.
+//!
+//! [tn3187]: https://developer.apple.com/documentation/technotes/tn3187-migrating-to-the-uikit-scene-based-life-cycle
+//! [`can_create_surfaces()`]: winit_core::application::ApplicationHandler::can_create_surfaces
+//! [`destroy_surfaces()`]: winit_core::application::ApplicationHandler::destroy_surfaces
+//! [`StartCause::Init`]: winit_core::event::StartCause::Init
+//!
 //! ## App lifecycle and events
 //!
 //! iOS environment is very different from other platforms and you must be very
@@ -104,6 +146,7 @@
 mod app_state;
 mod event_loop;
 mod monitor;
+mod scene;
 mod view;
 mod view_controller;
 mod window;

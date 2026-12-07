@@ -261,14 +261,37 @@ pub(crate) fn launch<R>(
     get_handler(mtm).set(app, run)
 }
 
-pub fn did_finish_launching(mtm: MainThreadMarker) {
+/// Starts the event loop. If `can_create_surfaces` is false, the application is told that it can
+/// create surfaces later, by [`handle_can_create_surfaces`].
+pub fn did_finish_launching(mtm: MainThreadMarker, can_create_surfaces: bool) {
     let this = AppState::get(mtm);
 
     this.waker.start();
     this.did_finish_launching_transition();
 
     get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop { mtm }, StartCause::Init));
+    if can_create_surfaces {
+        get_handler(mtm).handle(|app| app.can_create_surfaces(&ActiveEventLoop { mtm }));
+    }
+    handle_nonuser_events(mtm, []);
+}
+
+pub(crate) fn handle_can_create_surfaces(mtm: MainThreadMarker) {
+    // Before launching, `did_finish_launching` takes care of it.
+    let this = AppState::get(mtm);
+    if !this.has_launched() || this.has_terminated() {
+        return;
+    }
     get_handler(mtm).handle(|app| app.can_create_surfaces(&ActiveEventLoop { mtm }));
+    handle_nonuser_events(mtm, []);
+}
+
+pub(crate) fn handle_destroy_surfaces(mtm: MainThreadMarker) {
+    let this = AppState::get(mtm);
+    if !this.has_launched() || this.has_terminated() {
+        return;
+    }
+    get_handler(mtm).handle(|app| app.destroy_surfaces(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 

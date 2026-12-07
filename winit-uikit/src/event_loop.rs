@@ -4,12 +4,13 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, MainThreadMarker, msg_send};
 use objc2_core_foundation::{CFIndex, CFRunLoopActivity, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidBecomeActiveNotification,
     UIApplicationDidEnterBackgroundNotification, UIApplicationDidFinishLaunchingNotification,
     UIApplicationDidReceiveMemoryWarningNotification, UIApplicationWillEnterForegroundNotification,
-    UIApplicationWillResignActiveNotification, UIApplicationWillTerminateNotification, UIScreen,
+    UIApplicationWillResignActiveNotification, UIApplicationWillTerminateNotification,
+    UISceneDidDisconnectNotification, UISceneWillConnectNotification, UIScreen, UIWindowScene,
 };
 use rwh_06::HasDisplayHandle;
 use tracing::debug_span;
@@ -30,7 +31,7 @@ use winit_core::window::{Theme, Window as CoreWindow};
 use super::app_state::{AppState, send_occluded_event_for_all_windows};
 use crate::monitor::MonitorHandle;
 use crate::window::Window;
-use crate::{app_state, monitor};
+use crate::{app_state, monitor, scene};
 
 #[derive(Debug)]
 pub struct ActiveEventLoop {
@@ -136,6 +137,8 @@ pub struct EventLoop {
     _did_enter_background_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _will_terminate_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _did_receive_memory_warning_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _scene_will_connect_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _scene_did_disconnect_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 
     _tracing_observers: Option<(MainRunLoopObserver, MainRunLoopObserver)>,
     _wakeup_observer: MainRunLoopObserver,
@@ -164,7 +167,10 @@ impl EventLoop {
             unsafe { UIApplicationDidFinishLaunchingNotification },
             move |_| {
                 let _entered = debug_span!("UIApplicationDidFinishLaunchingNotification").entered();
-                app_state::did_finish_launching(mtm);
+                // With the scene-based life cycle, windows are only shown once they are placed in
+                // a scene, so surfaces can't be created before UIKit connects one.
+                let can_create_surfaces = !scene::uses_scenes() || scene::is_connected(mtm);
+                app_state::did_finish_launching(mtm, can_create_surfaces);
             },
         );
         let _did_become_active_observer = create_observer(
@@ -242,6 +248,29 @@ impl EventLoop {
             },
         );
 
+        let _scene_will_connect_observer = create_observer(
+            &center,
+            // `scene:willConnectToSession:options:`
+            unsafe { UISceneWillConnectNotification },
+            move |notification| {
+                let _entered = debug_span!("UISceneWillConnectNotification").entered();
+                if let Some(scene) = application_scene(notification) {
+                    scene::scene_will_connect(mtm, &scene);
+                }
+            },
+        );
+        let _scene_did_disconnect_observer = create_observer(
+            &center,
+            // `sceneDidDisconnect:`
+            unsafe { UISceneDidDisconnectNotification },
+            move |notification| {
+                let _entered = debug_span!("UISceneDidDisconnectNotification").entered();
+                if let Some(scene) = application_scene(notification) {
+                    scene::scene_did_disconnect(mtm, &scene);
+                }
+            },
+        );
+
         let main_loop = MainRunLoop::get(mtm);
         let mode = unsafe { kCFRunLoopDefaultMode }.unwrap();
 
@@ -304,6 +333,8 @@ impl EventLoop {
             _did_enter_background_observer,
             _will_terminate_observer,
             _did_receive_memory_warning_observer,
+            _scene_will_connect_observer,
+            _scene_did_disconnect_observer,
             _tracing_observers,
             _wakeup_observer,
             _main_events_cleared_observer,
@@ -314,6 +345,18 @@ impl EventLoop {
     pub fn window_target(&self) -> &dyn RootActiveEventLoop {
         &self.window_target
     }
+}
+
+/// The scene a `UIScene` notification is about, if the application uses scenes and the scene
+/// shows the application's windows.
+fn application_scene(notification: &NSNotification) -> Option<Retained<UIWindowScene>> {
+    if !scene::uses_scenes() {
+        return None;
+    }
+    notification
+        .object()
+        .and_then(|scene| scene.downcast::<UIWindowScene>().ok())
+        .filter(|scene| scene::is_application_scene(scene))
 }
 
 impl EventLoopProvider for EventLoop {

@@ -74,3 +74,8 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On iOS, support UIKit's scene-based life cycle, which applications built with the iOS 27 SDK
+  must adopt to launch. It's used when the application's `Info.plist` declares a
+  `UIApplicationSceneManifest`, see the `winit-uikit` documentation. `can_create_surfaces` is then
+  called once the first window scene has connected, and `destroy_surfaces` once the last one has
+  disconnected.
