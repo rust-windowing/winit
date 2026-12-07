@@ -37,6 +37,7 @@ objc2-foundation = { workspace = true, features = [
     "block2",
     "objc2-core-foundation",
     "NSArray",
+    "NSBundle",
     "NSDate",
     "NSEnumerator",
     "NSGeometry",
@@ -64,6 +65,9 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPresentationController",
     "UIResponder",
     "UIRotationGestureRecognizer",
+    "UIScene",
+    "UISceneDefinitions",
+    "UISceneSession",
     "UIScreen",
     "UIScreenMode",
     "UISheetPresentationController",
@@ -73,6 +77,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIView",
     "UIViewController",
     "UIWindow",
+    "UIWindowScene",
 ] }
 winit-common = { workspace = true, features = ["core-foundation", "event-handler", "foundation"] }
 
