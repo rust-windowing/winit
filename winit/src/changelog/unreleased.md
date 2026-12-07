@@ -74,3 +74,5 @@ changelog entry.
 - On macOS, fix SVGs not working with data transfer APIs.
 - On Windows, fix SVGs not working with data transfer APIs.
 - On Windows, fix incorrect detection of the system theme.
+- On X11, fix the IME preedit being dropped after a commit when the input method
+  sends no new preedit start (ibus).
