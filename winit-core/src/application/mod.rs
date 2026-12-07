@@ -98,6 +98,12 @@ pub trait ApplicationHandler {
     /// [`VkSurfaceKHR`]: https://www.khronos.org/registry/vulkan/specs/1.3-extensions/man/html/VkSurfaceKHR.html
     /// [`wgpu::Surface`]: https://docs.rs/wgpu/latest/wgpu/struct.Surface.html
     ///
+    /// ### iOS
+    ///
+    /// On iOS, if the application uses the scene-based life cycle, the [`can_create_surfaces()`]
+    /// method is called when UIKit connects the application's window scene, since windows are only
+    /// shown once they are placed in a scene.
+    ///
     /// [`can_create_surfaces()`]: Self::can_create_surfaces()
     /// [`destroy_surfaces()`]: Self::destroy_surfaces()
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop);
@@ -298,9 +304,15 @@ pub trait ApplicationHandler {
     /// [`VkSurfaceKHR`]: https://www.khronos.org/registry/vulkan/specs/1.3-extensions/man/html/VkSurfaceKHR.html
     /// [`wgpu::Surface`]: https://docs.rs/wgpu/latest/wgpu/struct.Surface.html
     ///
+    /// ### iOS
+    ///
+    /// On iOS, the [`destroy_surfaces()`] method is called when the application's last window
+    /// scene disconnects, if the application uses the scene-based life cycle. Its windows are no
+    /// longer shown then, until a scene connects again.
+    ///
     /// ### Others
     ///
-    /// - **iOS / macOS / Orbital / Wayland / Web / Windows / X11:** Unsupported.
+    /// - **macOS / Orbital / Wayland / Web / Windows / X11:** Unsupported.
     ///
     /// [`can_create_surfaces()`]: Self::can_create_surfaces()
     /// [`destroy_surfaces()`]: Self::destroy_surfaces()

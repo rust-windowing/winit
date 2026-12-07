@@ -14,7 +14,7 @@ use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
     UIApplication, UICoordinateSpace, UIEdgeInsets, UIResponder, UIScreen,
-    UIScreenOverscanCompensation, UIViewController, UIWindow,
+    UIScreenOverscanCompensation, UIViewController, UIWindow, UIWindowScene,
 };
 use tracing::{debug, debug_span, warn};
 use winit_core::cursor::Cursor;
@@ -34,7 +34,7 @@ use super::view_controller::WinitViewController;
 use super::{app_state, monitor};
 use crate::event_loop::ActiveEventLoop;
 use crate::monitor::MonitorHandle;
-use crate::{ScreenEdge, StatusBarStyle, ValidOrientations, WindowAttributesIos};
+use crate::{ScreenEdge, StatusBarStyle, ValidOrientations, WindowAttributesIos, scene};
 
 define_class!(
     #[unsafe(super(UIWindow, UIResponder, NSObject))]
@@ -74,13 +74,30 @@ impl WinitUIWindow {
         window_attributes: &WindowAttributes,
         frame: CGRect,
         view_controller: &UIViewController,
+        scene: Option<&UIWindowScene>,
     ) -> Retained<Self> {
         // NOTE: This should only be created after the application has started launching,
         // (`application:willFinishLaunchingWithOptions:` at the earliest), otherwise you'll run
         // into very confusing issues with the window not being properly activated.
         //
         // Winit ensures this by not allowing access to `ActiveEventLoop` before handling events.
-        let this: Retained<Self> = unsafe { msg_send![mtm.alloc(), initWithFrame: frame] };
+        let this: Retained<Self> = match scene {
+            Some(scene) => {
+                let this: Retained<Self> =
+                    unsafe { msg_send![mtm.alloc(), initWithWindowScene: scene] };
+                // The window initially covers the scene.
+                this.setFrame(frame);
+                this
+            },
+            None => {
+                let this: Retained<Self> = unsafe { msg_send![mtm.alloc(), initWithFrame: frame] };
+                if scene::uses_scenes() {
+                    debug!("no scene is connected, the window is shown once one connects");
+                    scene::add_window_without_scene(&this);
+                }
+                this
+            },
+        };
 
         this.setRootViewController(Some(view_controller));
 
@@ -93,12 +110,12 @@ impl WinitUIWindow {
                 {
                     screen.setCurrentMode(Some(video_mode.screen_mode(mtm)));
                 }
-                this.setScreen(screen);
+                this.move_to_screen(screen);
             },
             Some(Fullscreen::Borderless(Some(ref monitor))) => {
                 let monitor = monitor.cast_ref::<MonitorHandle>().unwrap();
                 let screen = monitor.ui_screen(mtm);
-                this.setScreen(screen);
+                this.move_to_screen(screen);
             },
             _ => (),
         }
@@ -109,6 +126,31 @@ impl WinitUIWindow {
     pub(crate) fn id(&self) -> WindowId {
         WindowId::from_raw(self as *const Self as usize)
     }
+
+    /// Moves the window to `screen`, which is slow, so it is avoided if the window is already
+    /// there.
+    fn move_to_screen(&self, screen: &UIScreen) {
+        if *self.screen() != *screen {
+            self.setScreen(screen);
+        }
+    }
+
+    /// The scene the window belongs to, if the application uses scenes.
+    fn scene(&self) -> Option<Retained<UIWindowScene>> {
+        if scene::uses_scenes() { self.windowScene() } else { None }
+    }
+}
+
+/// Whether a window shown on `current` can be shown on `requested` instead.
+///
+/// With scenes, a window is shown on the screen of its scene, and showing it on another screen
+/// needs a scene for that screen, which Winit doesn't support.
+fn can_show_on(requested: &UIScreen, current: &UIScreen) -> bool {
+    if !scene::uses_scenes() || *requested == *current {
+        return true;
+    }
+    warn!("showing a window on another screen is not supported with scenes");
+    false
 }
 
 pub struct Inner {
@@ -309,34 +351,36 @@ impl Inner {
 
     pub(crate) fn set_fullscreen(&self, monitor: Option<Fullscreen>) {
         let mtm = MainThreadMarker::new().unwrap();
+        let current = self.window.screen();
         let uiscreen = match &monitor {
             Some(Fullscreen::Exclusive(monitor, video_mode)) => {
                 let monitor = monitor.cast_ref::<MonitorHandle>().unwrap();
                 let uiscreen = monitor.ui_screen(mtm);
-                if let Some(video_mode) =
-                    monitor.video_modes_handles().find(|mode| &mode.mode == video_mode)
-                {
-                    uiscreen.setCurrentMode(Some(video_mode.screen_mode(mtm)));
+                if !can_show_on(uiscreen, &current) {
+                    current
+                } else {
+                    if let Some(video_mode) =
+                        monitor.video_modes_handles().find(|mode| &mode.mode == video_mode)
+                    {
+                        uiscreen.setCurrentMode(Some(video_mode.screen_mode(mtm)));
+                    }
+                    uiscreen.clone()
                 }
-                uiscreen.clone()
             },
             Some(Fullscreen::Borderless(Some(monitor))) => {
-                monitor.cast_ref::<MonitorHandle>().unwrap().ui_screen(mtm).clone()
+                let uiscreen = monitor.cast_ref::<MonitorHandle>().unwrap().ui_screen(mtm);
+                if can_show_on(uiscreen, &current) { uiscreen.clone() } else { current }
             },
-            Some(_) => self.current_monitor_inner().ui_screen(mtm).clone(),
+            Some(_) => current,
             None => {
                 warn!("`Window::set_fullscreen(None)` ignored on iOS");
                 return;
             },
         };
 
-        // this is pretty slow on iOS, so avoid doing it if we can
-        let current = self.window.screen();
-        if uiscreen != current {
-            self.window.setScreen(&uiscreen);
-        }
+        self.window.move_to_screen(&uiscreen);
 
-        let bounds = uiscreen.bounds();
+        let bounds = scene::available_bounds(self.window.scene().as_deref(), &uiscreen);
         self.window.setFrame(bounds);
 
         // For external displays, we must disable overscan compensation or
@@ -349,8 +393,11 @@ impl Inner {
         let mtm = MainThreadMarker::new().unwrap();
         let monitor = self.current_monitor_inner();
         let uiscreen = monitor.ui_screen(mtm);
-        let screen_space_bounds = self.screen_frame();
-        let screen_bounds = uiscreen.bounds();
+        // With scenes, the window can cover its scene, in the scene's coordinates.
+        let (screen_space_bounds, screen_bounds) = match self.window.scene() {
+            Some(scene) => (self.window.frame(), scene::available_bounds(Some(&scene), uiscreen)),
+            None => (self.screen_frame(), uiscreen.bounds()),
+        };
 
         // TODO: track fullscreen instead of relying on brittle float comparisons
         if screen_space_bounds.origin.x == screen_bounds.origin.x
@@ -513,19 +560,30 @@ impl Window {
 
         // TODO: transparency, visible
 
+        let scene = scene::application_scene(mtm);
         #[allow(deprecated)]
-        let main_screen = UIScreen::mainScreen(mtm);
+        let default_screen = match &scene {
+            Some(scene) => scene.screen(),
+            None => UIScreen::mainScreen(mtm),
+        };
         let fullscreen = window_attributes.fullscreen.clone();
         let screen = match fullscreen {
             Some(Fullscreen::Exclusive(ref monitor, _))
             | Some(Fullscreen::Borderless(Some(ref monitor))) => {
                 let monitor = monitor.cast_ref::<MonitorHandle>().unwrap();
-                monitor.ui_screen(mtm)
+                monitor.ui_screen(mtm).clone()
             },
-            _ => &main_screen,
+            _ => default_screen.clone(),
+        };
+        let screen = if can_show_on(&screen, &default_screen) {
+            screen
+        } else {
+            // Neither move the window nor change the screen's video mode.
+            window_attributes.fullscreen = Some(Fullscreen::Borderless(None));
+            default_screen
         };
 
-        let screen_bounds = screen.bounds();
+        let screen_bounds = scene::available_bounds(scene.as_deref(), &screen);
 
         let frame = match window_attributes.surface_size {
             Some(dim) => {
@@ -545,7 +603,8 @@ impl Window {
             view.isKindOfClass(class!(CAMetalLayer)) || view.isKindOfClass(class!(CAEAGLLayer));
 
         let view_controller = WinitViewController::new(mtm, &ios_attributes, &view);
-        let window = WinitUIWindow::new(mtm, &window_attributes, frame, &view_controller);
+        let window =
+            WinitUIWindow::new(mtm, &window_attributes, frame, &view_controller, scene.as_deref());
         window.makeKeyAndVisible();
 
         let inner = Inner {
