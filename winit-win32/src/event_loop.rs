@@ -76,7 +76,10 @@ use winit_core::event::{
     DeviceEvent, DeviceId, FingerId, Force, Ime, RawKeyEvent, ScrollSource, SurfaceSizeWriter,
     TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt, TouchPhase, WindowEvent,
 };
-use winit_core::event_loop::pump_events::PumpStatus;
+use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
+use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit_core::event_loop::register::EventLoopExtRegister;
+use winit_core::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit_core::event_loop::{
     ActiveEventLoop as RootActiveEventLoop, AsyncRequestSerial, ControlFlow, DeviceEvents,
     DndAction, DragIcon, EventLoopProvider, EventLoopProxy as RootEventLoopProxy,
@@ -258,71 +261,6 @@ impl EventLoop {
         ActiveEventLoop::from_ref(&self.runner)
     }
 
-    pub fn run_app_on_demand<A: ApplicationHandler>(
-        &mut self,
-        mut app: A,
-    ) -> Result<(), EventLoopError> {
-        self.runner.clear_exit();
-
-        // SAFETY: The resetter is not leaked.
-        let _app_resetter = unsafe { self.runner.set_app(&mut app) };
-
-        let exit_code = loop {
-            self.wait_for_messages(None);
-            // wait_for_messages calls user application before and after waiting
-            // so it may have decided to exit.
-            if let Some(code) = self.exit_code() {
-                break code;
-            }
-
-            self.dispatch_peeked_messages();
-
-            if let Some(code) = self.exit_code() {
-                break code;
-            }
-        };
-
-        self.runner.loop_destroyed();
-        self.runner.data_transfer().flush_clipboard_blocking();
-
-        self.runner.reset_runner();
-
-        if exit_code == 0 { Ok(()) } else { Err(EventLoopError::ExitFailure(exit_code)) }
-    }
-
-    pub fn pump_app_events<A: ApplicationHandler>(
-        &mut self,
-        timeout: Option<Duration>,
-        mut app: A,
-    ) -> PumpStatus {
-        // SAFETY: The resetter is not leaked.
-        let _app_resetter = unsafe { self.runner.set_app(&mut app) };
-
-        self.runner.wakeup();
-
-        if self.exit_code().is_none() {
-            self.wait_for_messages(timeout);
-        }
-        // wait_for_messages calls user application before and after waiting
-        // so it may have decided to exit.
-        if self.exit_code().is_none() {
-            self.dispatch_peeked_messages();
-        }
-
-        if let Some(code) = self.runner.exit_code() {
-            self.runner.loop_destroyed();
-            self.runner.data_transfer().flush_clipboard_blocking();
-
-            // Immediately reset the internal state for the loop to allow
-            // the loop to be run more than once.
-            self.runner.reset_runner();
-            PumpStatus::Exit(code)
-        } else {
-            self.runner.prepare_wait();
-            PumpStatus::Continue
-        }
-    }
-
     /// Waits until new event messages arrive to be peeked.
     /// Doesn't peek messages itself.
     ///
@@ -402,14 +340,36 @@ impl EventLoop {
 }
 
 impl EventLoopProvider for EventLoop {
-    fn run_app<A: ApplicationHandler + 'static>(
-        mut self,
-        mut app: A,
+    fn run_app(
+        mut self: Box<Self>,
+        mut app: Box<dyn ApplicationHandler>,
     ) -> Result<(), EventLoopError> {
-        let result = self.run_app_on_demand(&mut app);
-        // SAFETY: unsure that the state is dropped before the exit from the event loop.
+        let result = self.run_app_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
         drop(app);
         result
+    }
+
+    #[inline(always)]
+    fn pump_events_ext(&mut self) -> Option<&mut dyn EventLoopExtPumpEvents> {
+        Some(self)
+    }
+
+    #[inline(always)]
+    fn run_on_demand_ext(&mut self) -> Option<&mut dyn EventLoopExtRunOnDemand> {
+        Some(self)
+    }
+
+    fn into_register(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtRegister>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    fn into_never_return(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtNeverReturn>, Box<dyn EventLoopProvider>> {
+        Err(self)
     }
 
     fn create_proxy(&self) -> RootEventLoopProxy {
@@ -418,6 +378,10 @@ impl EventLoopProvider for EventLoop {
 
     fn owned_display_handle(&self) -> CoreOwnedDisplayHandle {
         self.window_target().owned_display_handle()
+    }
+
+    fn rwh_06_handle(&self) -> &dyn rwh_06::HasDisplayHandle {
+        self.window_target().rwh_06_handle()
     }
 
     fn listen_device_events(&self, allowed: DeviceEvents) {
@@ -433,6 +397,75 @@ impl EventLoopProvider for EventLoop {
         custom_cursor: CustomCursorSource,
     ) -> Result<CustomCursor, CustomCursorError> {
         self.window_target().create_custom_cursor(custom_cursor)
+    }
+}
+
+impl EventLoopExtPumpEvents for EventLoop {
+    fn pump_app_events(
+        &mut self,
+        timeout: Option<Duration>,
+        app: &mut dyn ApplicationHandler,
+    ) -> PumpStatus {
+        // SAFETY: The resetter is not leaked.
+        let _app_resetter = unsafe { self.runner.set_app(app) };
+
+        self.runner.wakeup();
+
+        if self.exit_code().is_none() {
+            self.wait_for_messages(timeout);
+        }
+        // wait_for_messages calls user application before and after waiting
+        // so it may have decided to exit.
+        if self.exit_code().is_none() {
+            self.dispatch_peeked_messages();
+        }
+
+        if let Some(code) = self.runner.exit_code() {
+            self.runner.loop_destroyed();
+            self.runner.data_transfer().flush_clipboard_blocking();
+
+            // Immediately reset the internal state for the loop to allow
+            // the loop to be run more than once.
+            self.runner.reset_runner();
+            PumpStatus::Exit(code)
+        } else {
+            self.runner.prepare_wait();
+            PumpStatus::Continue
+        }
+    }
+}
+
+impl EventLoopExtRunOnDemand for EventLoop {
+    fn run_app_on_demand(
+        &mut self,
+        app: &mut dyn ApplicationHandler,
+    ) -> Result<(), EventLoopError> {
+        self.runner.clear_exit();
+
+        // SAFETY: The resetter is not leaked.
+        let _app_resetter = unsafe { self.runner.set_app(app) };
+
+        let exit_code = loop {
+            self.wait_for_messages(None);
+            // wait_for_messages calls user application before and after waiting
+            // so it may have decided to exit.
+            if let Some(code) = self.exit_code() {
+                break code;
+            }
+
+            self.dispatch_peeked_messages();
+
+            if let Some(code) = self.exit_code() {
+                break code;
+            }
+        };
+
+        self.runner.loop_destroyed();
+        self.runner.data_transfer().flush_clipboard_blocking();
+
+        self.runner.reset_runner();
+
+        if exit_code == 0 { Ok(()) } else { Err(EventLoopError::ExitFailure(exit_code)) }
     }
 }
 
@@ -1134,6 +1167,51 @@ unsafe fn lose_active_focus(window: HWND, userdata: &WindowData) {
     userdata.send_window_event(window, Focused(false));
 }
 
+/// When a modal dialog is moved, moves its (disabled) owner by the same delta, so the dialog keeps
+/// its position relative to the owner instead of the other way around.
+unsafe fn move_modal_owner(window: HWND, userdata: &WindowData, x: i32, y: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsZoomed};
+
+    let (owner, previous) = {
+        let mut state = userdata.window_state_lock();
+        let Some(owner) = state.modal_owner else { return };
+        // Minimized and maximized windows are placed by the system, don't drag the owner along.
+        // Their position isn't recorded either, so restoring them moves the owner by nothing.
+        if unsafe { IsIconic(window) } != 0 || unsafe { IsZoomed(window) } != 0 {
+            return;
+        }
+        let previous = state.last_outer_position.replace((x, y));
+        // Only drag the owner along while the dialog is shown and holds it disabled. The position
+        // is still recorded above, so moving a hidden dialog doesn't move the owner later on.
+        if !state.modal_owner_disabled {
+            return;
+        }
+        (owner as HWND, previous)
+    };
+
+    let Some((previous_x, previous_y)) = previous else { return };
+    let (dx, dy) = (x - previous_x, y - previous_y);
+    if (dx, dy) == (0, 0) || unsafe { IsZoomed(owner) } != 0 {
+        return;
+    }
+
+    let mut rect = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(owner, &mut rect) } == 0 {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            owner,
+            std::ptr::null_mut(),
+            rect.left + dx,
+            rect.top + dy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Repositions any anchored windows owned by `parent`. Win32 does not reposition owned windows
 /// when their owner moves (unlike Wayland subsurfaces or X11's override-redirect popups), so this
 /// has to be done manually whenever `parent` receives a `WM_WINDOWPOSCHANGED` that moved it.
@@ -1374,6 +1452,7 @@ unsafe fn public_window_callback_inner(
         WM_DESTROY => {
             use winit_core::event::WindowEvent::Destroyed;
             unsafe { RevokeDragDrop(window) };
+            crate::window::forget_modal_owner(&userdata.window_state);
             userdata.send_window_event(window, Destroyed);
             result = ProcResult::Value(0);
         },
@@ -1507,6 +1586,7 @@ unsafe fn public_window_callback_inner(
                     unsafe { PhysicalPosition::new((*windowpos).x, (*windowpos).y) };
                 userdata.send_window_event(window, Moved(physical_position));
 
+                unsafe { move_modal_owner(window, userdata, (*windowpos).x, (*windowpos).y) };
                 unsafe { reposition_owned_windows(window) };
             }
 

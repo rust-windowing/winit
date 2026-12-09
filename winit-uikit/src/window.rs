@@ -14,11 +14,11 @@ use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
     UIApplication, UICoordinateSpace, UIEdgeInsets, UIResponder, UIScreen,
-    UIScreenOverscanCompensation, UIViewController, UIWindow,
+    UIScreenOverscanCompensation, UIView, UIViewController, UIWindow,
 };
 use tracing::{debug, debug_span, warn};
 use winit_core::cursor::Cursor;
-use winit_core::error::{CreateWindowError, NotSupportedError, RequestError};
+use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use winit_core::event::WindowEvent;
 use winit_core::icon::Icon;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
@@ -48,10 +48,12 @@ define_class!(
         fn become_key_window(&self) {
             let _entered = debug_span!("becomeKeyWindow").entered();
             let mtm = MainThreadMarker::new().unwrap();
-            app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: self.id(),
-                event: WindowEvent::Focused(true),
-            });
+            if let Some(window_id) = self.focused_window_id() {
+                app_state::handle_nonuser_event(mtm, EventWrapper::Window {
+                    window_id,
+                    event: WindowEvent::Focused(true),
+                });
+            }
             let _: () = unsafe { msg_send![super(self), becomeKeyWindow] };
         }
 
@@ -59,10 +61,12 @@ define_class!(
         fn resign_key_window(&self) {
             let _entered = debug_span!("resignKeyWindow").entered();
             let mtm = MainThreadMarker::new().unwrap();
-            app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: self.id(),
-                event: WindowEvent::Focused(false),
-            });
+            if let Some(window_id) = self.focused_window_id() {
+                app_state::handle_nonuser_event(mtm, EventWrapper::Window {
+                    window_id,
+                    event: WindowEvent::Focused(false),
+                });
+            }
             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
         }
     }
@@ -106,13 +110,25 @@ impl WinitUIWindow {
         this
     }
 
-    pub(crate) fn id(&self) -> WindowId {
-        WindowId::from_raw(self as *const Self as usize)
+    /// The id of the winit window whose focus follows this `UIWindow`'s key status: the topmost
+    /// view controller presented on the root view controller, i.e. the topmost dialog, or the root
+    /// view controller itself if no dialog is presented.
+    fn focused_window_id(&self) -> Option<WindowId> {
+        let mut view_controller = self.rootViewController()?;
+        while let Some(presented) = view_controller.presentedViewController() {
+            view_controller = presented;
+        }
+        let view = view_controller.viewIfLoaded()?;
+        view.downcast_ref::<WinitView>().map(|view| view.id())
     }
 }
 
 pub struct Inner {
-    window: Retained<WinitUIWindow>,
+    /// The `UIWindow` this window is the root of, or `None` for a dialog, which is presented on
+    /// its parent's view controller (inside the parent's `UIWindow`) instead.
+    window: Option<Retained<WinitUIWindow>>,
+    /// For a dialog: the view controller it is presented on.
+    dialog_parent: Option<Retained<UIViewController>>,
     view_controller: Retained<WinitViewController>,
     view: Retained<WinitView>,
     gl_or_metal_backed: bool,
@@ -133,12 +149,56 @@ impl Inner {
     }
 
     pub fn set_visible(&self, visible: bool) {
-        self.window.setHidden(!visible)
+        match (&self.window, visible) {
+            (Some(window), _) => window.setHidden(!visible),
+            (None, true) => self.present_dialog(),
+            (None, false) => self.dismiss_dialog(true),
+        }
     }
 
     pub fn is_visible(&self) -> Option<bool> {
+        if self.window.is_none() {
+            return Some(self.view_controller.presentingViewController().is_some());
+        }
         warn!("`Window::is_visible` is ignored on iOS");
         None
+    }
+
+    /// The `UIWindow` this window is shown in: its own, or for a dialog its parent's (if the
+    /// dialog is currently presented).
+    fn ui_window(&self) -> Option<Retained<UIWindow>> {
+        match &self.window {
+            Some(window) => Some(window.clone().into_super()),
+            None => self.view.window(),
+        }
+    }
+
+    /// Presents this dialog on its parent, unless it already is.
+    fn present_dialog(&self) {
+        let Some(parent) = &self.dialog_parent else { return };
+        if self.view_controller.presentingViewController().is_some() {
+            return;
+        }
+        // A view controller can only present one view controller at a time, so present on top of
+        // whatever is already presented on the parent.
+        let mut presenter = parent.clone();
+        while let Some(presented) = presenter.presentedViewController() {
+            presenter = presented;
+        }
+        if presenter.isBeingDismissed() {
+            warn!("can't present a dialog on a dialog that is being dismissed");
+            return;
+        }
+        presenter.presentViewController_animated_completion(&self.view_controller, true, None);
+    }
+
+    /// Dismisses this dialog (and the dialogs presented on it), if it is presented.
+    fn dismiss_dialog(&self, hiding: bool) {
+        // Dismissing goes through the presenting view controller: calling it on the dialog itself
+        // would only dismiss the dialogs presented on top of it.
+        let Some(presenter) = self.view_controller.presentingViewController() else { return };
+        self.view_controller.set_hiding(hiding);
+        presenter.dismissViewControllerAnimated_completion(true, None);
     }
 
     pub fn request_redraw(&self) {
@@ -153,7 +213,7 @@ impl Inner {
             // confirmed via testing.
             //
             // https://developer.apple.com/documentation/uikit/uiview/1622437-setneedsdisplay?language=objc
-            app_state::queue_gl_or_metal_redraw(mtm, self.window.clone());
+            app_state::queue_gl_or_metal_redraw(mtm, self.view.id());
         } else {
             self.view.setNeedsDisplay();
         }
@@ -162,8 +222,10 @@ impl Inner {
     pub fn pre_present_notify(&self) {}
 
     pub fn surface_position(&self) -> PhysicalPosition<i32> {
+        // A dialog has no decorations around its view.
+        let Some(window) = &self.window else { return PhysicalPosition::new(0, 0) };
         let view_position = self.view.frame().origin;
-        let position = self.window.convertPoint_fromView(view_position, Some(&self.view));
+        let position = window.convertPoint_fromView(view_position, Some(&self.view));
         let position = LogicalPosition::new(position.x, position.y);
         position.to_physical(self.scale_factor())
     }
@@ -176,6 +238,10 @@ impl Inner {
     }
 
     pub fn set_outer_position(&self, physical_position: Position) {
+        let Some(window) = &self.window else {
+            debug!("`Window::set_outer_position` is ignored for dialogs on iOS");
+            return;
+        };
         let scale_factor = self.scale_factor();
         let position = physical_position.to_logical::<f64>(scale_factor);
         let screen_frame = self.screen_frame();
@@ -183,8 +249,9 @@ impl Inner {
             origin: CGPoint { x: position.x as _, y: position.y as _ },
             size: screen_frame.size,
         };
-        let bounds = self.rect_from_screen_space(new_screen_frame);
-        self.window.setBounds(bounds);
+        let screen_space = window.screen().coordinateSpace();
+        let bounds = window.convertRect_fromCoordinateSpace(new_screen_frame, &screen_space);
+        window.setBounds(bounds);
     }
 
     pub fn surface_size(&self) -> PhysicalSize<u32> {
@@ -194,7 +261,8 @@ impl Inner {
     }
 
     pub fn outer_size(&self) -> PhysicalSize<u32> {
-        let frame = self.window.frame();
+        let Some(window) = &self.window else { return self.surface_size() };
+        let frame = window.frame();
         let size = LogicalSize::new(frame.size.width, frame.size.height);
         size.to_physical(self.scale_factor())
     }
@@ -308,6 +376,10 @@ impl Inner {
     }
 
     pub(crate) fn set_fullscreen(&self, monitor: Option<Fullscreen>) {
+        let Some(window) = &self.window else {
+            warn!("`Window::set_fullscreen` is ignored for dialogs on iOS");
+            return;
+        };
         let mtm = MainThreadMarker::new().unwrap();
         let uiscreen = match &monitor {
             Some(Fullscreen::Exclusive(monitor, video_mode)) => {
@@ -331,13 +403,13 @@ impl Inner {
         };
 
         // this is pretty slow on iOS, so avoid doing it if we can
-        let current = self.window.screen();
+        let current = window.screen();
         if uiscreen != current {
-            self.window.setScreen(&uiscreen);
+            window.setScreen(&uiscreen);
         }
 
         let bounds = uiscreen.bounds();
-        self.window.setFrame(bounds);
+        window.setFrame(bounds);
 
         // For external displays, we must disable overscan compensation or
         // the displayed image will have giant black bars surrounding it on
@@ -346,6 +418,7 @@ impl Inner {
     }
 
     pub(crate) fn fullscreen(&self) -> Option<Fullscreen> {
+        self.window.as_ref()?;
         let mtm = MainThreadMarker::new().unwrap();
         let monitor = self.current_monitor_inner();
         let uiscreen = monitor.ui_screen(mtm);
@@ -423,7 +496,11 @@ impl Inner {
 
     // Allow directly accessing the current monitor internally without unwrapping.
     fn current_monitor_inner(&self) -> MonitorHandle {
-        MonitorHandle::new(self.window.screen())
+        match self.ui_window() {
+            Some(window) => MonitorHandle::new(window.screen()),
+            #[allow(deprecated)]
+            None => MonitorHandle::new(UIScreen::mainScreen(MainThreadMarker::new().unwrap())),
+        }
     }
 
     pub fn current_monitor(&self) -> Option<MonitorHandle> {
@@ -440,7 +517,7 @@ impl Inner {
     }
 
     pub fn id(&self) -> WindowId {
-        self.window.id()
+        self.view.id()
     }
 
     pub fn raw_window_handle_rwh_06(&self) -> rwh_06::RawWindowHandle {
@@ -461,7 +538,9 @@ impl Inner {
     pub fn set_content_protected(&self, _protected: bool) {}
 
     pub fn has_focus(&self) -> bool {
-        self.window.isKeyWindow()
+        // A view controller that presents a dialog has lost the focus to it.
+        self.view_controller.presentedViewController().is_none()
+            && self.ui_window().is_some_and(|window| window.isKeyWindow())
     }
 
     #[inline]
@@ -489,13 +568,14 @@ impl Window {
         event_loop: &ActiveEventLoop,
         mut window_attributes: WindowAttributes,
     ) -> Result<Window, CreateWindowError> {
-        match window_attributes.window_type() {
-            WindowType::Window => (),
-            WindowType::Popup => return Err(CreateWindowError::PopupNotSupported),
-            _ => panic!("Unknown WindowType"),
-        }
-
         let mtm = event_loop.mtm;
+
+        let dialog_parent = match window_attributes.window_type() {
+            WindowType::Window => None,
+            WindowType::Popup => return Err(CreateWindowError::PopupNotSupported),
+            WindowType::Dialog => Some(dialog_parent(&window_attributes)?),
+            _ => panic!("Unknown WindowType"),
+        };
 
         if window_attributes.min_surface_size.is_some() {
             warn!("`WindowAttributes::min_surface_size` is ignored on iOS");
@@ -544,16 +624,31 @@ impl Window {
             view.isKindOfClass(class!(CAMetalLayer)) || view.isKindOfClass(class!(CAEAGLLayer));
 
         let view_controller = WinitViewController::new(mtm, &ios_attributes, &view);
-        let window = WinitUIWindow::new(mtm, &window_attributes, frame, &view_controller);
-        window.makeKeyAndVisible();
+
+        let window = if dialog_parent.is_some() {
+            view_controller.configure_as_dialog(mtm, window_attributes.modal);
+            if let Some(size) = window_attributes.surface_size {
+                let size = size.to_logical::<f64>(screen.scale() as f64);
+                view_controller.setPreferredContentSize(CGSize::new(size.width, size.height));
+            }
+            None
+        } else {
+            let window = WinitUIWindow::new(mtm, &window_attributes, frame, &view_controller);
+            window.makeKeyAndVisible();
+            Some(window)
+        };
 
         let inner = Inner {
             window,
+            dialog_parent,
             view_controller,
             view,
             gl_or_metal_backed,
             ime_capabilities: Default::default(),
         };
+        if inner.window.is_none() && window_attributes.visible {
+            inner.present_dialog();
+        }
         Ok(Window { inner: MainThreadBound::new(inner, mtm) })
     }
 
@@ -580,6 +675,39 @@ impl Window {
     }
 }
 
+/// The view controller a dialog is presented on, from the parent window set via
+/// `WindowAttributes::with_parent_window`.
+fn dialog_parent(
+    window_attributes: &WindowAttributes,
+) -> Result<Retained<UIViewController>, CreateWindowError> {
+    let handle = match window_attributes.parent_window() {
+        Some(rwh_06::RawWindowHandle::UiKit(handle)) => handle,
+        Some(raw) => panic!("invalid raw window handle {raw:?} on iOS"),
+        None => return Err(InvalidInput::new("a dialog requires a parent window").into()),
+    };
+
+    if let Some(view_controller) = handle.ui_view_controller {
+        // SAFETY: The caller of `with_parent_window` ensures the handle is valid.
+        let view_controller =
+            unsafe { Retained::retain(view_controller.as_ptr().cast::<UIViewController>()) };
+        return view_controller.ok_or_else(|| InvalidInput::new("invalid parent window").into());
+    }
+
+    // The handle has no view controller: use the one owning the view (the first view controller
+    // in its responder chain).
+    // SAFETY: The caller of `with_parent_window` ensures the handle is valid.
+    let view = unsafe { Retained::retain(handle.ui_view.as_ptr().cast::<UIView>()) }
+        .ok_or_else(|| InvalidInput::new("invalid parent window"))?;
+    let mut responder = view.nextResponder();
+    while let Some(current) = responder {
+        match current.downcast::<UIViewController>() {
+            Ok(view_controller) => return Ok(view_controller),
+            Err(current) => responder = current.nextResponder(),
+        }
+    }
+    Err(InvalidInput::new("the parent window's view has no view controller").into())
+}
+
 impl rwh_06::HasDisplayHandle for Window {
     fn display_handle(&self) -> Result<rwh_06::DisplayHandle<'_>, rwh_06::HandleError> {
         let raw = self.raw_display_handle_rwh_06()?;
@@ -596,7 +724,13 @@ impl rwh_06::HasWindowHandle for Window {
 
 impl CoreWindow for Window {
     fn window_type(&self) -> WindowType {
-        WindowType::Window
+        self.maybe_wait_on_main(|delegate| {
+            if delegate.view_controller.is_dialog() {
+                WindowType::Dialog
+            } else {
+                WindowType::Window
+            }
+        })
     }
 
     fn id(&self) -> winit_core::window::WindowId {
@@ -907,16 +1041,24 @@ impl Inner {
 
 impl Inner {
     fn screen_frame(&self) -> CGRect {
-        self.rect_to_screen_space(self.window.frame())
+        let screen_space = self
+            .current_monitor_inner()
+            .ui_screen(MainThreadMarker::from(&*self.view))
+            .coordinateSpace();
+        match &self.window {
+            Some(window) => window.convertRect_toCoordinateSpace(window.frame(), &screen_space),
+            // A dialog's frame is its view's frame.
+            None => self.view.convertRect_toCoordinateSpace(self.view.bounds(), &screen_space),
+        }
     }
+}
 
-    fn rect_to_screen_space(&self, rect: CGRect) -> CGRect {
-        let screen_space = self.window.screen().coordinateSpace();
-        self.window.convertRect_toCoordinateSpace(rect, &screen_space)
-    }
-
-    fn rect_from_screen_space(&self, rect: CGRect) -> CGRect {
-        let screen_space = self.window.screen().coordinateSpace();
-        self.window.convertRect_fromCoordinateSpace(rect, &screen_space)
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // A presented dialog is retained by its presenter, so dismiss it explicitly. This is
+        // reported as `WindowEvent::Destroyed` once the dialog is gone.
+        if self.window.is_none() {
+            self.dismiss_dialog(false);
+        }
     }
 }
