@@ -64,6 +64,11 @@ impl WindowCommon {
         self.state.lock().unwrap().request_frame_callback();
     }
 
+    /// Forgets a frame callback the compositor never answered (`Window::reset_frame_callback`).
+    pub(crate) fn reset_frame_callback(&self) {
+        self.state.lock().unwrap().frame_callback_reset();
+    }
+
     pub(crate) fn reset_dead_keys(&self) {
         winit_common::xkb::reset_dead_keys()
     }

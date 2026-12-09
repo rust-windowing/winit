@@ -132,6 +132,10 @@ impl CoreWindow for Dialog {
         self.common.pre_present_notify();
     }
 
+    fn reset_frame_callback(&self) {
+        self.common.reset_frame_callback();
+    }
+
     fn reset_dead_keys(&self) {
         self.common.reset_dead_keys();
     }

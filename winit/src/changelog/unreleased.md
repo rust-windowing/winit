@@ -11,6 +11,7 @@ on how to add them:
 ```md
 ### Added
 
+- Add `Window::reset_frame_callback` to drop a frame callback the compositor never answered, so the next `pre_present_notify` requests a fresh one, implemented on Wayland. Without it, a callback requested for a surface that leaves the screen before it is drawn is never answered, `RedrawRequested` stays withheld and later `request_redraw` calls are dropped.
 - Add `Window::turbo()`, implemented on X11, Wayland, and Web.
 - On X11, add `Window::some_rare_api`.
 - On X11, add `Window::even_more_rare_api`.
