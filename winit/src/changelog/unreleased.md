@@ -43,3 +43,7 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On iOS, fix a panic when a gesture recognizer cancels touches.

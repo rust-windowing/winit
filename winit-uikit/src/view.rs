@@ -36,7 +36,8 @@ pub struct WinitViewState {
     pan_last_delta: Cell<CGPoint>,
 
     primary_finger: Cell<Option<FingerId>>,
-    fingers: Cell<u8>,
+    // touches seen to begin and not yet ended or cancelled
+    fingers: RefCell<Vec<FingerId>>,
 }
 
 define_class!(
@@ -135,25 +136,25 @@ define_class!(
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, UITouchPhase::Began)
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
         fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesMoved:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, UITouchPhase::Moved)
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
         fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesEnded:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, UITouchPhase::Ended)
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesCancelled:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, UITouchPhase::Cancelled)
         }
 
         #[unsafe(method(pinchGesture:))]
@@ -365,7 +366,7 @@ impl WinitView {
             pan_last_delta: Cell::new(CGPoint { x: 0.0, y: 0.0 }),
 
             primary_finger: Cell::new(None),
-            fingers: Cell::new(0),
+            fingers: RefCell::new(Vec::new()),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
 
@@ -475,7 +476,7 @@ impl WinitView {
         }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>) {
+    fn handle_touches(&self, touches: &NSSet<UITouch>, phase: UITouchPhase) {
         let mut touch_events = Vec::new();
         for touch in touches {
             let logical_location = touch.locationInView(Some(self));
@@ -503,7 +504,6 @@ impl WinitView {
                 None
             };
             let touch_id = Retained::as_ptr(&touch) as usize;
-            let phase = touch.phase();
             let position = {
                 let scale_factor = self.contentScaleFactor();
                 PhysicalPosition::from_logical::<(f64, f64), f64>(
@@ -521,14 +521,14 @@ impl WinitView {
                     let primary = if let UITouchType::Pencil = touch_type {
                         true
                     } else {
-                        ivars.fingers.set(ivars.fingers.get() + 1);
+                        ivars.fingers.borrow_mut().push(finger_id);
                         // Keep the primary finger around until we clear all the fingers to
                         // recognize it when user briefly removes it.
                         match ivars.primary_finger.get() {
                             Some(primary_id) => primary_id == finger_id,
                             None => {
                                 debug_assert_eq!(
-                                    ivars.fingers.get(),
+                                    ivars.fingers.borrow().len(),
                                     1,
                                     "number of fingers were not counted correctly"
                                 );
@@ -579,11 +579,13 @@ impl WinitView {
                             kind: TabletToolKind::Pencil,
                             data: tool_data,
                         })
-                    } else {
-                        (ivars.primary_finger.get().unwrap() == finger_id, PointerSource::Touch {
+                    } else if ivars.fingers.borrow().contains(&finger_id) {
+                        (ivars.primary_finger.get() == Some(finger_id), PointerSource::Touch {
                             finger_id,
                             force,
                         })
+                    } else {
+                        continue;
                     };
 
                     touch_events.push(EventWrapper::Window {
@@ -601,9 +603,14 @@ impl WinitView {
                     let primary = if let UITouchType::Pencil = touch_type {
                         true
                     } else {
-                        ivars.fingers.set(ivars.fingers.get() - 1);
-                        let primary = ivars.primary_finger.get().unwrap() == finger_id;
-                        if ivars.fingers.get() == 0 {
+                        let mut fingers = ivars.fingers.borrow_mut();
+                        // skips a touch never seen to begin or already ended
+                        let Some(index) = fingers.iter().position(|&id| id == finger_id) else {
+                            continue;
+                        };
+                        fingers.swap_remove(index);
+                        let primary = ivars.primary_finger.get() == Some(finger_id);
+                        if fingers.is_empty() {
                             ivars.primary_finger.set(None);
                         }
                         primary
