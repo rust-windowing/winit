@@ -43,3 +43,8 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On Windows, avoid redundant `ShowWindow` calls in `WindowFlags::apply_diff`
+  when `WindowFlags::VISIBLE` did not change.

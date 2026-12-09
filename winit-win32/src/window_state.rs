@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::InvalidateRgn;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE, GetMenu, GetSystemMenu,
     GetWindowLongW, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MF_BYCOMMAND, MF_DISABLED,
-    MF_ENABLED, SC_CLOSE, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    MF_ENABLED, SC_CLOSE, SHOW_WINDOW_CMD, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOREPOSITION, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongW, SetWindowPos,
     ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT, WS_BORDER, WS_CAPTION, WS_CHILD,
@@ -394,24 +394,39 @@ impl WindowFlags {
         (style, style_ex)
     }
 
-    /// Adjust the window client rectangle to the return value, if present.
-    fn apply_diff(mut self, window: HWND, mut new: WindowFlags) {
-        self = self.mask();
-        new = new.mask();
+    fn show_command_for_diff(
+        old: WindowFlags,
+        new: WindowFlags,
+        diff: WindowFlags,
+    ) -> Option<SHOW_WINDOW_CMD> {
+        if diff.contains(WindowFlags::VISIBLE) && new.contains(WindowFlags::VISIBLE) {
+            Some(if !old.contains(WindowFlags::MARKER_ACTIVATE) {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_SHOW
+            })
+        } else {
+            None
+        }
+    }
 
-        let mut diff = self ^ new;
+    fn should_hide_for_diff(new: WindowFlags, diff: WindowFlags, showed_window: bool) -> bool {
+        !new.contains(WindowFlags::VISIBLE)
+            && (diff.contains(WindowFlags::VISIBLE) || showed_window)
+    }
+
+    /// Adjust the window client rectangle to the return value, if present.
+    fn apply_diff(self, window: HWND, new: WindowFlags) {
+        let old = self.mask();
+        let new = new.mask();
+
+        let mut diff = old ^ new;
 
         if diff == WindowFlags::empty() {
             return;
         }
 
-        if new.contains(WindowFlags::VISIBLE) {
-            let flag = if !self.contains(WindowFlags::MARKER_ACTIVATE) {
-                self.set(WindowFlags::MARKER_ACTIVATE, true);
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_SHOW
-            };
+        if let Some(flag) = Self::show_command_for_diff(old, new, diff) {
             unsafe {
                 ShowWindow(window, flag);
             }
@@ -440,6 +455,7 @@ impl WindowFlags {
             }
         }
 
+        let mut showed_window = false;
         if diff.contains(WindowFlags::MAXIMIZED) || new.contains(WindowFlags::MAXIMIZED) {
             unsafe {
                 ShowWindow(window, match new.contains(WindowFlags::MAXIMIZED) {
@@ -447,6 +463,7 @@ impl WindowFlags {
                     false => SW_RESTORE,
                 });
             }
+            showed_window = true;
         }
 
         // Minimize operations should execute after maximize for proper window animations
@@ -458,6 +475,7 @@ impl WindowFlags {
                 });
             }
 
+            showed_window = true;
             diff.remove(WindowFlags::MINIMIZED);
         }
 
@@ -470,7 +488,7 @@ impl WindowFlags {
             }
         }
 
-        if !new.contains(WindowFlags::VISIBLE) {
+        if Self::should_hide_for_diff(new, diff, showed_window) {
             unsafe {
                 ShowWindow(window, SW_HIDE);
             }
@@ -615,5 +633,71 @@ impl CursorFlags {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn show_cmd(old: WindowFlags, new: WindowFlags) -> Option<SHOW_WINDOW_CMD> {
+        let old = old.mask();
+        let new = new.mask();
+        WindowFlags::show_command_for_diff(old, new, old ^ new)
+    }
+
+    fn should_hide(old: WindowFlags, new: WindowFlags, showed_window: bool) -> bool {
+        let old = old.mask();
+        let new = new.mask();
+        WindowFlags::should_hide_for_diff(new, old ^ new, showed_window)
+    }
+
+    #[test]
+    fn show_command_only_triggers_when_becoming_visible() {
+        let base = WindowFlags::RESIZABLE | WindowFlags::MARKER_ACTIVATE;
+        let visible = base | WindowFlags::VISIBLE;
+
+        // Transitioning hidden -> visible calls SW_SHOW (or SW_SHOWNOACTIVATE when inactive).
+        assert_eq!(show_cmd(base, visible), Some(SW_SHOW));
+
+        let inactive_base = WindowFlags::RESIZABLE;
+        let inactive_visible = inactive_base | WindowFlags::VISIBLE;
+        assert_eq!(show_cmd(inactive_base, inactive_visible), Some(SW_SHOWNOACTIVATE));
+
+        // Changing unrelated flags on an already-visible window must not call ShowWindow.
+        for flag in [
+            WindowFlags::RESIZABLE,
+            WindowFlags::IGNORE_CURSOR_EVENT,
+            WindowFlags::ALWAYS_ON_TOP,
+            WindowFlags::MARKER_DECORATIONS,
+            WindowFlags::MAXIMIZED,
+            WindowFlags::MINIMIZED,
+        ] {
+            assert_eq!(show_cmd(visible, visible ^ flag), None);
+            assert_eq!(show_cmd(inactive_visible, inactive_visible ^ flag), None);
+        }
+
+        // Hiding a visible window does not trigger the show command.
+        assert_eq!(show_cmd(visible, base), None);
+    }
+
+    #[test]
+    fn should_hide_only_triggers_when_hiding_or_after_show_window() {
+        let hidden = WindowFlags::RESIZABLE;
+        let visible = hidden | WindowFlags::VISIBLE;
+
+        // Visible -> hidden always hides.
+        assert!(should_hide(visible, hidden, false));
+        assert!(should_hide(visible, hidden, true));
+
+        // Unrelated flag changes on an already-hidden window do not call SW_HIDE unless
+        // maximize/minimize invoked ShowWindow earlier in apply_diff.
+        let hidden_updated = hidden | WindowFlags::IGNORE_CURSOR_EVENT;
+        assert!(!should_hide(hidden, hidden_updated, false));
+        assert!(should_hide(hidden, hidden_updated, true));
+
+        // Visible target never hides.
+        assert!(!should_hide(hidden, visible, false));
+        assert!(!should_hide(visible, visible | WindowFlags::ALWAYS_ON_TOP, true));
     }
 }
