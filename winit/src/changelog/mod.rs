@@ -7,6 +7,9 @@
 #![cfg_attr(unreleased_changelogs, doc = include_str!("unreleased.md"))]
 #![cfg_attr(not(unreleased_changelogs), doc = include_str!("v0.30.md"))]
 
+#[doc = include_str!("v0.31.md")]
+pub mod v0_31 {}
+
 #[doc = include_str!("v0.30.md")]
 pub mod v0_30 {}
 
