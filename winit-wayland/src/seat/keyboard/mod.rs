@@ -43,6 +43,13 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
             },
         };
 
+        if let WlKeyboardEvent::Key { serial, .. } = event {
+            let window_id = *data.window_id.lock().unwrap();
+            if let Some(window) = window_id.and_then(|id| state.windows.get_mut().get(&id)) {
+                window.lock().unwrap().set_latest_input_serial(serial, &data.seat);
+            }
+        }
+
         match event {
             WlKeyboardEvent::Keymap { format, fd, size } => match format {
                 WEnum::Value(format) => match format {
@@ -59,7 +66,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                     warn!("unknown keymap format 0x{:x}", value)
                 },
             },
-            WlKeyboardEvent::Enter { surface, .. } => {
+            WlKeyboardEvent::Enter { surface, serial, .. } => {
                 let window_id = crate::make_wid(&surface);
 
                 // Mark the window as focused.
@@ -68,6 +75,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                         let mut window = window.lock().unwrap();
                         let was_unfocused = !window.has_focus();
                         window.add_seat_focus(data.seat.id());
+                        window.set_latest_input_serial(serial, &data.seat);
                         was_unfocused
                     },
                     None => return,

@@ -147,6 +147,9 @@ pub struct WindowState {
     /// Seats that has keyboard focus on that window.
     seat_focus: HashSet<ObjectId>,
 
+    /// The serial of the latest input event this window received, with its seat.
+    latest_input_serial: Option<(u32, WlSeat)>,
+
     /// The scale factor of the window.
     scale_factor: f64,
 
@@ -275,6 +278,7 @@ impl WindowState {
             frame: None,
             frame_callback_state: FrameCallbackState::None,
             seat_focus: Default::default(),
+            latest_input_serial: None,
             has_pending_move: None,
             text_input_state: None,
             max_surface_size: None,
@@ -704,6 +708,18 @@ impl WindowState {
     #[inline]
     pub fn add_seat_focus(&mut self, seat: ObjectId) {
         self.seat_focus.insert(seat);
+    }
+
+    /// Remember the serial of an input event this window received.
+    #[inline]
+    pub fn set_latest_input_serial(&mut self, serial: u32, seat: &WlSeat) {
+        self.latest_input_serial = Some((serial, seat.clone()));
+    }
+
+    /// The serial of the latest input event this window received, with its seat.
+    #[inline]
+    pub fn latest_input_serial(&self) -> Option<(u32, WlSeat)> {
+        self.latest_input_serial.clone()
     }
 
     /// Remove seat focus from the window.

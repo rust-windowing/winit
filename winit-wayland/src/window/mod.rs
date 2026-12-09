@@ -364,6 +364,11 @@ impl Window {
         let data = XdgActivationTokenData::Obtain((self.common.id(), serial));
         let xdg_activation_token =
             xdg_activation.get_activation_token(&self.common.handles.queue_handle, data);
+        // Compositors such as Hyprland only let a token focus another window when it carries the
+        // serial of an input event the user just made.
+        if let Some((serial, seat)) = self.common.state.lock().unwrap().latest_input_serial() {
+            xdg_activation_token.set_serial(serial, &seat);
+        }
         xdg_activation_token.set_surface(self.surface());
         xdg_activation_token.commit();
 
