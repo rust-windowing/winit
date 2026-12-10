@@ -47,3 +47,8 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 
 ## Unreleased
+
+### Fixed
+
+- On Windows, fix repeated characters being lost when one `WM_CHAR` message
+  carries a repeat count greater than one.

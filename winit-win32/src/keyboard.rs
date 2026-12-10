@@ -180,12 +180,15 @@ impl KeyEventBuilder {
                     let is_utf16 = is_high_surrogate || is_low_surrogate;
 
                     if is_utf16 {
+                        // Half of a surrogate pair can't be repeated on its own.
                         if let Some(ev_info) = event_info.as_mut() {
                             ev_info.utf16parts.push(wparam as u16);
                         }
                     } else {
                         // In this case, wparam holds a UTF-32 character.
-                        // Let's encode it as UTF-16 and append it to the end of `utf16parts`
+                        // Let's encode it as UTF-16 and append it to the end of `utf16parts`,
+                        // once per repeat count (lParam bits 0-15), as Windows merges auto-repeated
+                        // keystrokes into a single message.
                         let utf16parts = match event_info.as_mut() {
                             Some(ev_info) => &mut ev_info.utf16parts,
                             None => {
@@ -193,13 +196,17 @@ impl KeyEventBuilder {
                                 return MatchResult::TokenToRemove(pending_token);
                             },
                         };
-                        let start_offset = utf16parts.len();
-                        let new_size = utf16parts.len() + 2;
-                        utf16parts.resize(new_size, 0);
-                        if let Some(ch) = char::from_u32(wparam as u32) {
-                            let encode_len = ch.encode_utf16(&mut utf16parts[start_offset..]).len();
-                            let new_size = start_offset + encode_len;
+                        let repeat_count = (lparam & 0xffff).max(1);
+                        for _ in 0..repeat_count {
+                            let start_offset = utf16parts.len();
+                            let new_size = utf16parts.len() + 2;
                             utf16parts.resize(new_size, 0);
+                            if let Some(ch) = char::from_u32(wparam as u32) {
+                                let encode_len =
+                                    ch.encode_utf16(&mut utf16parts[start_offset..]).len();
+                                let new_size = start_offset + encode_len;
+                                utf16parts.resize(new_size, 0);
+                            }
                         }
                     }
                     // It's important that we unlock the mutex, and create the pending event token
@@ -1261,4 +1268,77 @@ pub fn scancode_to_physicalkey(scancode: u32) -> PhysicalKey {
 
         _ => return PhysicalKey::Unidentified(NativeKeyCode::Windows(scancode as u16)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{mem, ptr};
+
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, PM_REMOVE, PostMessageW,
+    };
+
+    use super::*;
+    use crate::util;
+
+    #[test]
+    fn wm_char_repeat_count_is_applied_to_text() {
+        let class = util::encode_wide("STATIC");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                util::get_instance_handle(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "failed to create message-only window");
+
+        let vkey = b'A' as WPARAM;
+        let ch = b'a' as WPARAM;
+        let scancode = unsafe { MapVirtualKeyW(vkey as u32, MAPVK_VK_TO_VSC) } as LPARAM;
+
+        for count in [0, 1, 2, 3] {
+            let previous_state = if count > 1 { 1 << 30 } else { 0 };
+            let lparam: LPARAM = count | (scancode << 16) | previous_state;
+            let builder = KeyEventBuilder::default();
+            let mut result = ProcResult::DefWindowProc(0);
+
+            assert!(next_kbd_msg(hwnd).is_none(), "queue not empty before count {count}");
+            assert_ne!(unsafe { PostMessageW(hwnd, WM_CHAR, ch, lparam) }, 0);
+
+            // The key-down sees the pending WM_CHAR and waits for it.
+            let events = builder.process_message(hwnd, WM_KEYDOWN, vkey, lparam, &mut result);
+            assert!(events.is_empty(), "WM_KEYDOWN dispatched an event for count {count}");
+
+            // Remove the WM_CHAR from the queue, as the event loop would before dispatching it.
+            let mut msg: MSG = unsafe { mem::zeroed() };
+            let removed = unsafe { PeekMessageW(&mut msg, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE) } != 0;
+            assert!(removed && msg.message == WM_CHAR && msg.wParam == ch);
+            assert!(next_kbd_msg(hwnd).is_none(), "queue not empty after count {count}");
+
+            let events = builder.process_message(hwnd, WM_CHAR, ch, lparam, &mut result);
+            assert_eq!(events.len(), 1, "expected exactly one event for count {count}");
+            let event = &events[0].event;
+            let expected = "a".repeat(count.max(1) as usize);
+            assert_eq!(event.text.as_deref(), Some(expected.as_str()), "text for count {count}");
+            assert_eq!(
+                event.text_with_all_modifiers.as_deref(),
+                Some(expected.as_str()),
+                "text_with_all_modifiers for count {count}"
+            );
+            assert_eq!(event.logical_key, Key::Character("a".into()), "key for count {count}");
+        }
+
+        unsafe { DestroyWindow(hwnd) };
+    }
 }
