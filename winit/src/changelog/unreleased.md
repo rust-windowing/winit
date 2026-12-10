@@ -45,7 +45,7 @@ changelog entry.
 
 ### Added
 
-- Add `TiledEdges` struct, `Window::is_tiled()`, and `Window::tiled_edges()`, implemented on Wayland.
+- Add `TiledEdges` bitflags and `Window::tiled_edges()`, implemented on Wayland.
 - Add `WindowEvent::Tiled` to report tiling state changes from the compositor.
 - Add `WindowType::Dialog` and `WindowAttributes::with_modal()`, implemented on Wayland, Windows and macOS. On Wayland, a normal window with the same parent is created if the compositor lacks `xdg-dialog-v1`.
 
