@@ -267,16 +267,8 @@ impl WindowCommon {
     }
 
     /// Only meaningful for a top-level surface.
-    pub(super) fn is_tiled(&self) -> bool {
-        let Some(s) = self.state.lock().ok() else { return false };
-        s.is_tiled()
-    }
-
-    /// Only meaningful for a top-level surface.
-    pub(super) fn tiled_edges(&self) -> TiledEdges {
-        let Some(s) = self.state.lock().ok() else {
-            return TiledEdges::default();
-        };
+    pub(super) fn tiled_edges(&self) -> Option<TiledEdges> {
+        let s = self.state.lock().ok()?;
         s.tiled_edges()
     }
 

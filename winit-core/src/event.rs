@@ -75,7 +75,7 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - **Wayland:** Supported via `xdg_toplevel` configure states.
+    /// - **iOS / Android / Web / macOS / Windows / X11 / Orbital:** Unsupported.
     Tiled(TiledEdges),
 
     /// The window has been requested to close.

@@ -11,7 +11,7 @@ use sctk::globals::GlobalData;
 use sctk::reexports::client::backend::ObjectId;
 use sctk::reexports::client::protocol::wl_shm::WlShm;
 use sctk::reexports::client::{Proxy, QueueHandle};
-use sctk::reexports::csd_frame::DecorationsFrame;
+use sctk::reexports::csd_frame::{DecorationsFrame, WindowState as XdgWindowState};
 use sctk::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 use sctk::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -609,31 +609,14 @@ impl WindowState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn is_tiled(&self) -> bool {
+    pub(crate) fn tiled_edges(&self) -> Option<TiledEdges> {
         let last_configure = match &self.window {
             WindowType::Window { last_configure, .. } => last_configure,
-            WindowType::Popup { .. } | WindowType::Dialog { .. } => return false,
+            WindowType::Dialog { last_configure, .. } => last_configure,
+            WindowType::Popup { .. } => return None,
         };
-        last_configure.as_ref().map(|last_configure| last_configure.is_tiled()).unwrap_or_default()
-    }
 
-    pub(crate) fn tiled_edges(&self) -> TiledEdges {
-        let last_configure = match &self.window {
-            WindowType::Window { last_configure, .. } => last_configure,
-            WindowType::Popup { .. } | WindowType::Dialog { .. } => return TiledEdges::default(),
-        };
-        last_configure
-            .as_ref()
-            .map(|configure| {
-                use sctk::reexports::csd_frame::WindowState as XdgWindowState;
-                TiledEdges {
-                    top: configure.state.contains(XdgWindowState::TILED_TOP),
-                    right: configure.state.contains(XdgWindowState::TILED_RIGHT),
-                    bottom: configure.state.contains(XdgWindowState::TILED_BOTTOM),
-                    left: configure.state.contains(XdgWindowState::TILED_LEFT),
-                }
-            })
-            .unwrap_or_default()
+        last_configure.as_ref().map(|configure| tiled_edges_from_xdg(configure.state))
     }
 
     /// Get the scale factor of the window.
@@ -923,6 +906,15 @@ impl Drop for WindowState {
         // NOTE: the wl_surface used by the window is being cleaned up when
         // dropping SCTK `Window`.
     }
+}
+
+fn tiled_edges_from_xdg(state: XdgWindowState) -> TiledEdges {
+    let mut edges = TiledEdges::empty();
+    edges.set(TiledEdges::TOP, state.contains(XdgWindowState::TILED_TOP));
+    edges.set(TiledEdges::RIGHT, state.contains(XdgWindowState::TILED_RIGHT));
+    edges.set(TiledEdges::BOTTOM, state.contains(XdgWindowState::TILED_BOTTOM));
+    edges.set(TiledEdges::LEFT, state.contains(XdgWindowState::TILED_LEFT));
+    edges
 }
 
 fn resize_direction_to_xdg(direction: ResizeDirection) -> XdgResizeEdge {

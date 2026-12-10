@@ -209,21 +209,9 @@ impl WindowState {
 
         let old_state = last_configure.as_ref().map(|configure| configure.state);
 
-        let new_tiled = TiledEdges {
-            top: new_state.contains(XdgWindowState::TILED_TOP),
-            right: new_state.contains(XdgWindowState::TILED_RIGHT),
-            bottom: new_state.contains(XdgWindowState::TILED_BOTTOM),
-            left: new_state.contains(XdgWindowState::TILED_LEFT),
-        };
-
-        let old_tiled = old_state.map(|s| TiledEdges {
-            top: s.contains(XdgWindowState::TILED_TOP),
-            right: s.contains(XdgWindowState::TILED_RIGHT),
-            bottom: s.contains(XdgWindowState::TILED_BOTTOM),
-            left: s.contains(XdgWindowState::TILED_LEFT),
-        });
-
-        let tiled = if old_tiled.unwrap_or_default() != new_tiled { Some(new_tiled) } else { None };
+        let new_tiled = super::tiled_edges_from_xdg(new_state);
+        let old_tiled = old_state.map(super::tiled_edges_from_xdg).unwrap_or(TiledEdges::empty());
+        let tiled = (old_tiled != new_tiled).then_some(new_tiled);
 
         let state_change_requires_resize = old_state
             .map(|old_state| {

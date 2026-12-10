@@ -508,11 +508,7 @@ impl CoreWindow for Window {
         self.common.is_maximized()
     }
 
-    fn is_tiled(&self) -> bool {
-        self.common.is_tiled()
-    }
-
-    fn tiled_edges(&self) -> TiledEdges {
+    fn tiled_edges(&self) -> Option<TiledEdges> {
         self.common.tiled_edges()
     }
 
