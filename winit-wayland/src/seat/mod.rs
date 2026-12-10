@@ -1,7 +1,7 @@
 //! Seat handling.
 
-use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use foldhash::HashMap;
 use sctk::data_device_manager::data_device::DataDevice;
@@ -82,10 +82,7 @@ pub struct WinitSeatState {
     /// Whether we have pending modifiers.
     modifiers_pending: bool,
 
-    /// Serial of the most recent input event (keyboard or pointer) on this seat.
-    /// Written by both keyboard and pointer handlers through a shared reference,
-    /// so interior mutability is required.
-    pub(crate) latest_input_serial: Cell<Option<u32>>,
+    input: Arc<SeatInput>,
 }
 
 impl WinitSeatState {
@@ -96,7 +93,7 @@ impl WinitSeatState {
     /// Returns the serial of the most recent input event on this seat, or `None` if none has
     /// been received yet.
     pub fn latest_serial(&self) -> Option<u32> {
-        self.latest_input_serial.get()
+        self.input.latest().map(|(_, serial)| serial)
     }
 
     pub(crate) fn data_device(&self) -> Option<&DataDevice> {
@@ -109,6 +106,20 @@ impl WinitSeatState {
 
     pub(crate) fn pointer_data(&self) -> Option<&PointerData<WinitPointerData>> {
         self.pointer.as_ref().and_then(|pointer| pointer.pointer().data())
+    }
+}
+
+/// Shared with windows so activation requests can read the serial from any thread.
+#[derive(Debug, Default)]
+pub(crate) struct SeatInput(Mutex<Option<(Instant, u32)>>);
+
+impl SeatInput {
+    fn record(&self, serial: u32) {
+        *self.0.lock().unwrap() = Some((Instant::now(), serial));
+    }
+
+    pub(crate) fn latest(&self) -> Option<(Instant, u32)> {
+        *self.0.lock().unwrap()
     }
 }
 
@@ -148,7 +159,8 @@ impl SeatHandler for WinitState {
                     .as_ref()
                     .map(|state| state.get_viewport(&surface, queue_handle));
                 let surface_id = surface.id();
-                let pointer_data = WinitPointerData::new(viewport);
+                let pointer_data =
+                    WinitPointerData::new(viewport, Arc::downgrade(&seat_state.input));
                 let themed_pointer = self
                     .seat_state
                     .get_pointer_with_theme_and_data(

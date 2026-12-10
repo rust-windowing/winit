@@ -42,9 +42,9 @@ changelog entry.
 
 - Bump MSRV from `1.86` to `1.88`.
 
+## Unreleased
+
 ### Fixed
 
 - On Wayland, fix activation tokens from `Window::request_activation_token` only marking the
   target window as urgent on compositors that require an input serial, such as Hyprland.
-
-## Unreleased

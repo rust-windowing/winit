@@ -1,7 +1,7 @@
 //! The pointer events.
 
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tracing::warn;
@@ -28,6 +28,7 @@ use winit_core::event::{
 };
 
 use crate::WindowId;
+use crate::seat::SeatInput;
 use crate::state::WinitState;
 
 pub mod pointer_gesture;
@@ -171,8 +172,7 @@ impl PointerHandler for WinitState {
                     if matches!(kind, PointerEventKind::Press { .. }) {
                         // For Gnome (Mutter) and possible others only the Press event serial must
                         // be logged!
-                        seat_state.latest_input_serial.set(Some(serial));
-                        window.set_latest_input_serial(serial, seat);
+                        seat_state.input.record(serial);
                     }
 
                     let button = wayland_button_to_winit(button);
@@ -263,13 +263,15 @@ pub struct WinitPointerData {
     /// The inner winit data associated with the pointer.
     inner: Mutex<WinitPointerDataInner>,
 
+    pub(crate) seat_input: Weak<SeatInput>,
+
     /// Viewport for fractional cursor.
     viewport: Option<WpViewport>,
 }
 
 impl WinitPointerData {
-    pub fn new(viewport: Option<WpViewport>) -> Self {
-        Self { inner: Mutex::new(WinitPointerDataInner::default()), viewport }
+    pub(crate) fn new(viewport: Option<WpViewport>, seat_input: Weak<SeatInput>) -> Self {
+        Self { inner: Mutex::new(WinitPointerDataInner::default()), seat_input, viewport }
     }
 
     pub fn lock_pointer(

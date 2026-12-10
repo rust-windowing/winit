@@ -1,6 +1,6 @@
 //! The keyboard input handling.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
@@ -43,13 +43,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
             },
         };
 
-        if let WlKeyboardEvent::Key { serial, .. } = event {
-            let window_id = *data.window_id.lock().unwrap();
-            if let Some(window) = window_id.and_then(|id| state.windows.get_mut().get(&id)) {
-                window.lock().unwrap().set_latest_input_serial(serial, &data.seat);
-            }
-        }
-
         match event {
             WlKeyboardEvent::Keymap { format, fd, size } => match format {
                 WEnum::Value(format) => match format {
@@ -66,7 +59,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                     warn!("unknown keymap format 0x{:x}", value)
                 },
             },
-            WlKeyboardEvent::Enter { surface, serial, .. } => {
+            WlKeyboardEvent::Enter { surface, .. } => {
                 let window_id = crate::make_wid(&surface);
 
                 // Mark the window as focused.
@@ -74,8 +67,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                     Some(window) => {
                         let mut window = window.lock().unwrap();
                         let was_unfocused = !window.has_focus();
-                        window.add_seat_focus(data.seat.id());
-                        window.set_latest_input_serial(serial, &data.seat);
+                        window.add_seat_focus(data.seat.clone(), Arc::downgrade(&seat_state.input));
                         was_unfocused
                     },
                     None => return,
@@ -140,7 +132,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
             WlKeyboardEvent::Key { serial, key, state: WEnum::Value(key_state), .. }
                 if matches!(key_state, WlKeyState::Repeated | WlKeyState::Pressed) =>
             {
-                seat_state.latest_input_serial.set(Some(serial));
+                seat_state.input.record(serial);
                 let key = key + 8;
                 key_input(
                     keyboard_state,
@@ -216,7 +208,7 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
             WlKeyboardEvent::Key {
                 serial, key, state: WEnum::Value(WlKeyState::Released), ..
             } => {
-                seat_state.latest_input_serial.set(Some(serial));
+                seat_state.input.record(serial);
                 let key = key + 8;
 
                 key_input(

@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, Weak};
 
 use dpi::{LogicalPosition, LogicalSize, PhysicalSize, Size};
-use foldhash::HashSet;
+use foldhash::HashMap;
 use sctk::compositor::{CompositorState, Region, SurfaceData};
 use sctk::globals::GlobalData;
 use sctk::reexports::client::backend::ObjectId;
@@ -31,7 +31,7 @@ use winit_core::window::{ResizeDirection, Theme, WindowAttributes, WindowId};
 
 use crate::event_loop::OwnedDisplayHandle;
 use crate::seat::{
-    PointerConstraintsState, TextInputClientState, WinitPointerData, WinitPointerDataExt,
+    PointerConstraintsState, SeatInput, TextInputClientState, WinitPointerData, WinitPointerDataExt,
 };
 use crate::state::WinitState;
 use crate::types::bgr_effects::{BgrEffectManager, SurfaceBlurEffect};
@@ -145,10 +145,7 @@ pub struct WindowState {
     // NOTE: we can't use simple counter, since it's racy when seat getting destroyed and new
     // is created, since add/removed stuff could be delivered a bit out of order.
     /// Seats that has keyboard focus on that window.
-    seat_focus: HashSet<ObjectId>,
-
-    /// The serial of the latest input event this window received, with its seat.
-    latest_input_serial: Option<(u32, WlSeat)>,
+    seat_focus: HashMap<ObjectId, (WlSeat, Weak<SeatInput>)>,
 
     /// The scale factor of the window.
     scale_factor: f64,
@@ -278,7 +275,6 @@ impl WindowState {
             frame: None,
             frame_callback_state: FrameCallbackState::None,
             seat_focus: Default::default(),
-            latest_input_serial: None,
             has_pending_move: None,
             text_input_state: None,
             max_surface_size: None,
@@ -313,7 +309,26 @@ impl WindowState {
     // HACK: Currently to get the data device to initiate a drag-and-drop, we iterate through all
     // focused seats to find one with a pointer capability. This is definitely wrong.
     pub(crate) fn focused_seats(&self) -> impl Iterator<Item = &ObjectId> {
-        self.seat_focus.iter()
+        self.seat_focus.keys()
+    }
+
+    pub(crate) fn latest_input_serial(&self) -> Option<(u32, WlSeat)> {
+        let pointer_seats = self.pointers.iter().filter_map(|pointer| {
+            let pointer = pointer.upgrade()?;
+            let data = pointer.pointer().winit_data();
+            Some((data.seat().clone(), data.data().seat_input.upgrade()?))
+        });
+
+        self.seat_focus
+            .values()
+            .filter_map(|(seat, input)| Some((seat.clone(), input.upgrade()?)))
+            .chain(pointer_seats)
+            .filter_map(|(seat, input)| {
+                let (time, serial) = input.latest()?;
+                Some((time, serial, seat))
+            })
+            .max_by_key(|(time, ..)| *time)
+            .map(|(_, serial, seat)| (serial, seat))
     }
 
     /// Apply closure on the given pointer.
@@ -706,20 +721,8 @@ impl WindowState {
 
     /// Add seat focus for the window.
     #[inline]
-    pub fn add_seat_focus(&mut self, seat: ObjectId) {
-        self.seat_focus.insert(seat);
-    }
-
-    /// Remember the serial of an input event this window received.
-    #[inline]
-    pub fn set_latest_input_serial(&mut self, serial: u32, seat: &WlSeat) {
-        self.latest_input_serial = Some((serial, seat.clone()));
-    }
-
-    /// The serial of the latest input event this window received, with its seat.
-    #[inline]
-    pub fn latest_input_serial(&self) -> Option<(u32, WlSeat)> {
-        self.latest_input_serial.clone()
+    pub(crate) fn add_seat_focus(&mut self, seat: WlSeat, input: Weak<SeatInput>) {
+        self.seat_focus.insert(seat.id(), (seat, input));
     }
 
     /// Remove seat focus from the window.
