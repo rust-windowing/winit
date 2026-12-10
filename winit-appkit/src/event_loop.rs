@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, MainThreadMarker, available};
+use objc2::{AnyThread, MainThreadMarker, available, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
-    NSApplicationWillTerminateNotification, NSDraggingItem, NSPasteboard, NSPasteboardItem,
-    NSPasteboardTypeFileURL, NSPasteboardWriting, NSWindow,
+    NSApplicationWillTerminateNotification, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardWriting, NSWindow,
 };
 use objc2_core_foundation::{
     CFIndex, CFRunLoopActivity, CGPoint, CGRect, CGSize, kCFRunLoopCommonModes,
@@ -347,15 +347,31 @@ impl RootActiveEventLoop for ActiveEventLoop {
 
                 let pasteboard_items = NSArray::from_retained_slice(&pasteboard_items);
 
-                let session = delegate.window().beginDraggingSessionWithItems_event_source(
-                    &pasteboard_items,
-                    &event,
-                    ProtocolObject::from_ref(&*delegate),
-                );
+                // AppKit can ask the source for its operations while beginning the session.
+                let previous_drag_operations = delegate.view().drag_operations();
+                delegate.view().set_drag_operations(drag_operation);
+
+                let source = ProtocolObject::<dyn NSDraggingSource>::from_ref(&*delegate);
+                // The generated binding panics when AppKit refuses to begin a session,
+                // see https://github.com/madsmtm/objc2/issues/905.
+                // SAFETY: This is the signature of `beginDraggingSessionWithItems:event:source:`,
+                // except that the return value is nullable, and we're on the main thread.
+                let session: Option<Retained<NSDraggingSession>> = unsafe {
+                    msg_send![
+                        delegate.window(),
+                        beginDraggingSessionWithItems: &*pasteboard_items,
+                        event: &*event,
+                        source: source,
+                    ]
+                };
+                let Some(session) = session else {
+                    delegate.view().set_drag_operations(previous_drag_operations);
+                    return Err(os_error!("AppKit refused to begin the dragging session").into());
+                };
 
                 let id = DataTransferId::from_raw(session.draggingSequenceNumber() as i64);
 
-                delegate.view().set_dragging_session(session, drag_operation);
+                delegate.view().set_dragging_session(session);
 
                 Ok(id)
             })

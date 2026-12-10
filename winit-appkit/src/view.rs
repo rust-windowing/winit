@@ -1224,14 +1224,12 @@ impl WinitView {
         self.queue_event(WindowEvent::ModifiersChanged(self.ivars().modifiers.get()));
     }
 
-    pub(crate) fn set_dragging_session(
-        &self,
-        drag: Retained<NSDraggingSession>,
-        action_mask: NSDragOperation,
-    ) {
-        let vars = self.ivars();
-        vars.dragging_session.replace(Some(drag));
-        vars.drag_operations.set(action_mask);
+    pub(crate) fn set_dragging_session(&self, drag: Retained<NSDraggingSession>) {
+        self.ivars().dragging_session.replace(Some(drag));
+    }
+
+    pub(crate) fn set_drag_operations(&self, action_mask: NSDragOperation) {
+        self.ivars().drag_operations.set(action_mask);
     }
 
     pub(crate) fn drag_operations(&self) -> NSDragOperation {
