@@ -2718,11 +2718,14 @@ unsafe extern "system" fn thread_event_target_callback(
     };
 
     let result = userdata.event_loop_runner.catch_unwind(callback).unwrap_or(-1);
-    userdata.event_loop_runner.try_execute_drag_drop();
     if userdata_removed {
         drop(userdata);
     } else {
+        // Release `userdata` before entering OLE's modal `DoDragDrop` loop, which can re-enter
+        // this callback.
+        let event_loop_runner = userdata.event_loop_runner.clone();
         Box::leak(userdata);
+        event_loop_runner.try_execute_drag_drop();
     }
     result
 }
