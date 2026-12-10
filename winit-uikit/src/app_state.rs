@@ -15,7 +15,7 @@ use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, CGRect, CGSize,
     kCFRunLoopCommonModes,
 };
-use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView};
+use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
 use winit_common::core_foundation::EventLoopProxy;
 use winit_common::event_handler::EventHandler;
 use winit_core::application::ApplicationHandler;
@@ -24,6 +24,7 @@ use winit_core::event_loop::ControlFlow;
 use winit_core::window::WindowId;
 
 use crate::event_loop::ActiveEventLoop;
+use crate::view::WinitView;
 use crate::window::WinitUIWindow;
 
 macro_rules! bug {
@@ -53,7 +54,7 @@ pub(crate) enum EventWrapper {
 
 #[derive(Debug)]
 pub struct ScaleFactorChanged {
-    pub(super) window: Retained<WinitUIWindow>,
+    pub(super) view: Retained<WinitView>,
     pub(super) suggested_size: PhysicalSize<u32>,
     pub(super) scale_factor: f64,
 }
@@ -82,7 +83,7 @@ pub(crate) struct AppState {
     waker: EventLoopWaker,
     event_loop_proxy: Arc<EventLoopProxy>,
     queued_events: Cell<Vec<EventWrapper>>,
-    queued_gpu_redraws: Cell<HashSet<Retained<WinitUIWindow>>>,
+    queued_gpu_redraws: Cell<HashSet<WindowId>>,
 }
 
 impl fmt::Debug for AppState {
@@ -236,12 +237,12 @@ impl AppState {
     }
 }
 
-pub(crate) fn queue_gl_or_metal_redraw(mtm: MainThreadMarker, window: Retained<WinitUIWindow>) {
+pub(crate) fn queue_gl_or_metal_redraw(mtm: MainThreadMarker, window_id: WindowId) {
     let this = AppState::get(mtm);
     match this.state.get() {
         AppStateImpl::Initial | AppStateImpl::ProcessingEvents { .. } => {
             let mut queued_gpu_redraws = this.queued_gpu_redraws.take();
-            let _ = queued_gpu_redraws.insert(window);
+            let _ = queued_gpu_redraws.insert(window_id);
             this.queued_gpu_redraws.set(queued_gpu_redraws);
         },
         s @ AppStateImpl::ProcessingRedraws { .. }
@@ -255,10 +256,10 @@ pub(crate) fn queue_gl_or_metal_redraw(mtm: MainThreadMarker, window: Retained<W
 
 pub(crate) fn launch<R>(
     mtm: MainThreadMarker,
-    app: impl ApplicationHandler,
+    app: Box<dyn ApplicationHandler>,
     run: impl FnOnce() -> R,
 ) -> R {
-    get_handler(mtm).set(Box::new(app), run)
+    get_handler(mtm).set(app, run)
 }
 
 pub fn did_finish_launching(mtm: MainThreadMarker) {
@@ -360,17 +361,32 @@ fn handle_user_events(mtm: MainThreadMarker) {
 pub(crate) fn send_occluded_event_for_all_windows(application: &UIApplication, occluded: bool) {
     let mtm = MainThreadMarker::from(application);
 
-    let mut events = Vec::new();
+    let events = winit_views(application).into_iter().map(|view| EventWrapper::Window {
+        window_id: view.id(),
+        event: WindowEvent::Occluded(occluded),
+    });
+    handle_nonuser_events(mtm, events);
+}
+
+/// All views backing a winit window: the root view of every `WinitUIWindow`, and the views of
+/// the dialogs presented on top of it (the chain of presented view controllers).
+fn winit_views(application: &UIApplication) -> Vec<Retained<WinitView>> {
+    let mut views = Vec::new();
     #[allow(deprecated)]
     for window in application.windows().iter() {
-        if let Ok(window) = window.downcast::<WinitUIWindow>() {
-            events.push(EventWrapper::Window {
-                window_id: window.id(),
-                event: WindowEvent::Occluded(occluded),
-            });
+        if window.downcast_ref::<WinitUIWindow>().is_none() {
+            continue;
+        }
+        let mut view_controller = window.rootViewController();
+        while let Some(vc) = view_controller {
+            if let Some(view) = vc.viewIfLoaded().and_then(|view| view.downcast::<WinitView>().ok())
+            {
+                views.push(view);
+            }
+            view_controller = vc.presentedViewController();
         }
     }
-    handle_nonuser_events(mtm, events);
+    views
 }
 
 pub fn handle_main_events_cleared(mtm: MainThreadMarker) {
@@ -387,10 +403,9 @@ pub fn handle_main_events_cleared(mtm: MainThreadMarker) {
 
     this.main_events_cleared_transition();
     let queued_gpu_redraws = this.queued_gpu_redraws.take();
-    let redraw_events = queued_gpu_redraws.into_iter().map(|window| EventWrapper::Window {
-        window_id: window.id(),
-        event: WindowEvent::RedrawRequested,
-    });
+    let redraw_events = queued_gpu_redraws
+        .into_iter()
+        .map(|window_id| EventWrapper::Window { window_id, event: WindowEvent::RedrawRequested });
 
     handle_nonuser_events(mtm, redraw_events);
     get_handler(mtm).handle(|app| app.about_to_wait(&ActiveEventLoop { mtm }));
@@ -419,16 +434,9 @@ pub(crate) fn handle_memory_warning(mtm: MainThreadMarker) {
 pub(crate) fn terminated(application: &UIApplication) {
     let mtm = MainThreadMarker::from(application);
 
-    let mut events = Vec::new();
-    #[allow(deprecated)]
-    for window in application.windows().iter() {
-        if let Ok(window) = window.downcast::<WinitUIWindow>() {
-            events.push(EventWrapper::Window {
-                window_id: window.id(),
-                event: WindowEvent::Destroyed,
-            });
-        }
-    }
+    let events = winit_views(application)
+        .into_iter()
+        .map(|view| EventWrapper::Window { window_id: view.id(), event: WindowEvent::Destroyed });
     handle_nonuser_events(mtm, events);
 
     let this = AppState::get(mtm);
@@ -448,31 +456,38 @@ fn handle_wrapped_event(mtm: MainThreadMarker, event: EventWrapper) {
 }
 
 fn handle_hidpi_proxy(mtm: MainThreadMarker, event: ScaleFactorChanged) {
-    let ScaleFactorChanged { suggested_size, scale_factor, window } = event;
+    let ScaleFactorChanged { suggested_size, scale_factor, view } = event;
     let new_surface_size = Arc::new(Mutex::new(suggested_size));
     get_handler(mtm).handle(|app| {
-        app.window_event(&ActiveEventLoop { mtm }, window.id(), WindowEvent::ScaleFactorChanged {
+        app.window_event(&ActiveEventLoop { mtm }, view.id(), WindowEvent::ScaleFactorChanged {
             scale_factor,
             surface_size_writer: SurfaceSizeWriter::new(Arc::downgrade(&new_surface_size)),
         });
     });
-    let (view, screen_frame) = get_view_and_screen_frame(&window);
     let physical_size = *new_surface_size.lock().unwrap();
     drop(new_surface_size);
     let logical_size = physical_size.to_logical(scale_factor);
     let size = CGSize::new(logical_size.width, logical_size.height);
-    let new_frame: CGRect = CGRect::new(screen_frame.origin, size);
-    view.setFrame(new_frame);
+    let origin = match view.window() {
+        // The root view of a `WinitUIWindow` covers the window.
+        Some(window)
+            if window.downcast_ref::<WinitUIWindow>().is_some() && is_root_view(&window, &view) =>
+        {
+            let bounds = window.bounds();
+            let screen_space = window.screen().coordinateSpace();
+            window.convertRect_toCoordinateSpace(bounds, &screen_space).origin
+        },
+        // A dialog's view is placed by its presentation controller.
+        _ => view.frame().origin,
+    };
+    view.setFrame(CGRect::new(origin, size));
 }
 
-fn get_view_and_screen_frame(window: &WinitUIWindow) -> (Retained<UIView>, CGRect) {
-    let view_controller = window.rootViewController().unwrap();
-    let view = view_controller.view().unwrap();
-    let bounds = window.bounds();
-    let screen = window.screen();
-    let screen_space = screen.coordinateSpace();
-    let screen_frame = window.convertRect_toCoordinateSpace(bounds, &screen_space);
-    (view, screen_frame)
+fn is_root_view(window: &UIWindow, view: &WinitView) -> bool {
+    window
+        .rootViewController()
+        .and_then(|vc| vc.viewIfLoaded())
+        .is_some_and(|root| ptr::eq(&*root, view.as_ref() as &UIView))
 }
 
 #[derive(Debug)]

@@ -80,10 +80,17 @@ impl DataObject {
             data.insert(TypeHint::UriList, SendData::Uris(uris));
         }
 
-        if let Some(png) = unsafe { read_png(data_obj) }?
+        if let Some(png) = unsafe { read_registered_format(data_obj, "PNG") }?
             && !png.is_empty()
         {
             data.insert(TypeHint::Image { extension_hint: Some("png") }, SendData::Bytes(png));
+        }
+
+        if let Some(mut svg) = unsafe { read_registered_format(data_obj, "image/svg+xml") }? {
+            svg.truncate(svg.iter().position(|&byte| byte == 0).unwrap_or(svg.len()));
+            if !svg.is_empty() {
+                data.insert(TypeHint::Image { extension_hint: Some("svg") }, SendData::Bytes(svg));
+            }
         }
 
         Ok(Self { data })
@@ -278,8 +285,11 @@ unsafe fn read_uri_list(data_obj: *const IDataObject) -> Result<Option<Vec<Strin
     Ok(Some(paths))
 }
 
-unsafe fn read_png(data_obj: *const IDataObject) -> Result<Option<Vec<u8>>, HRESULT> {
-    let format_name = util::encode_wide("PNG");
+unsafe fn read_registered_format(
+    data_obj: *const IDataObject,
+    name: &str,
+) -> Result<Option<Vec<u8>>, HRESULT> {
+    let format_name = util::encode_wide(name);
     let format = unsafe { RegisterClipboardFormatW(format_name.as_ptr()) };
     if format == 0 {
         return Ok(None);
@@ -502,10 +512,7 @@ impl FileDropHandler {
         pdwEffect: *mut u32,
     ) -> HRESULT {
         let drop_handler = unsafe { Self::from_interface(this) };
-        // If this is a self-drop (we initiated the drag from this process), reuse the source's id
-        // and seed actions from the mask declared at `start_drag` - the app's `DragEntered`
-        // handler can't call `set_valid_actions` in time because it's buffered until `DoDragDrop`
-        // returns.
+        // If this is a self-drop (we initiated the drag from this process), reuse the source's id.
         let data_transfer_id = drop_handler
             .runner
             .source_drag
@@ -1039,6 +1046,9 @@ fn cf_formats_for_hint(hint: TypeHint) -> Vec<(u16, TypeHint)> {
         TypeHint::Html => one(register_clipboard_format("HTML Format"), hint),
         TypeHint::Image { extension_hint: Some("png") } => {
             one(register_clipboard_format("PNG"), hint)
+        },
+        TypeHint::Image { extension_hint: Some("svg") } => {
+            one(register_clipboard_format("image/svg+xml"), hint)
         },
         TypeHint::Image { extension_hint: None } => {
             // Fan out to every concrete image format we can produce.
