@@ -43,8 +43,3 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
-
-### Fixed
-
-- On Windows, fix window repaints being suppressed while an outgoing
-  drag-and-drop operation is in progress.
