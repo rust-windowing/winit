@@ -43,3 +43,8 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On X11, fix Escape and other control characters being sent as `Ime::Commit` during an IME
+  composition. Escape now cancels the composition.
