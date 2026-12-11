@@ -152,6 +152,13 @@ pub struct ViewState {
     /// True if the input context called back while `keyDown:` ran `interpretKeyEvents`.
     input_context_called: Cell<bool>,
 
+    /// True while the input context keeps the repeats of a held key.
+    key_held: Cell<bool>,
+
+    /// True once the input context asked for the caret while a key was held, to place the
+    /// accent menu. It keeps the keys that work the menu.
+    accent_menu_open: Cell<bool>,
+
     /// The text of the last key press sent to the application.
     last_key_text: RefCell<String>,
 
@@ -271,6 +278,9 @@ define_class!(
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
             let _entered = debug_span!("selectedRange").entered();
+            if self.ivars().key_held.get() {
+                self.ivars().accent_menu_open.set(true);
+            }
             let marked_length = self.ivars().marked_text.borrow().length();
             if self.ivars().ime_capabilities.get().is_some() && marked_length > 0 {
                 // Report a caret at the end of the marked text. Dictation refuses to start
@@ -295,7 +305,7 @@ define_class!(
         ) {
             // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             let _entered = debug_span!("setMarkedText:selectedRange:replacementRange:").entered();
-            self.ivars().input_context_called.set(true);
+            self.input_context_called();
 
             let (marked_text, string) = if let Some(string) =
                 string.downcast_ref::<NSAttributedString>()
@@ -350,7 +360,7 @@ define_class!(
         #[unsafe(method(unmarkText))]
         fn unmark_text(&self) {
             let _entered = debug_span!("unmarkText").entered();
-            self.ivars().input_context_called.set(true);
+            self.input_context_called();
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -397,6 +407,9 @@ define_class!(
             _actual_range: *mut NSRange,
         ) -> NSRect {
             let _entered = debug_span!("firstRectForCharacterRange:actualRange:").entered();
+            if self.ivars().key_held.get() {
+                self.ivars().accent_menu_open.set(true);
+            }
 
             // Guard when the view is no longer in a window during teardown.
             let Some(window) = (**self).window() else {
@@ -412,7 +425,7 @@ define_class!(
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             let _entered = debug_span!("insertText:replacementRange:").entered();
-            self.ivars().input_context_called.set(true);
+            self.input_context_called();
 
             let string = if let Some(string) = string.downcast_ref::<NSAttributedString>() {
                 string.string().to_string()
@@ -480,7 +493,7 @@ define_class!(
         #[unsafe(method(doCommandBySelector:))]
         fn do_command_by_selector(&self, command: Sel) {
             let _entered = debug_span!("doCommandBySelector:").entered();
-            self.ivars().input_context_called.set(true);
+            self.input_context_called();
 
             // We shouldn't forward any character from just committed text, since we'll end up
             // sending it twice with some IMEs like Korean one. We'll also always send
@@ -546,6 +559,9 @@ define_class!(
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 self.ivars().in_key_down.set(true);
                 self.ivars().input_context_called.set(false);
+                if event.isARepeat() {
+                    self.ivars().key_held.set(true);
+                }
                 self.interpretKeyEvents(&events_for_nsview);
                 self.ivars().in_key_down.set(false);
 
@@ -569,10 +585,16 @@ define_class!(
                 _ => old_ime_state != self.ivars().ime_state.get(),
             };
 
-            // The input context kept the key without calling back, e.g. a repeat of a held key or
-            // a key choosing in its accent menu.
+            // The input context calls nothing back for a key it keeps, but also for some it passes
+            // on, such as Cmd shortcuts. So only a held key's repeats and the keys working its
+            // accent menu count as kept.
             let kept_by_input_context = self.ivars().ime_capabilities.get().is_some()
-                && !self.ivars().input_context_called.get();
+                && !self.ivars().input_context_called.get()
+                && (event.isARepeat() || self.ivars().accent_menu_open.get());
+            if kept_by_input_context && event.keyCode() == 53 {
+                // Escape closed the menu.
+                self.ivars().accent_menu_open.set(false);
+            }
 
             if !kept_by_input_context && (!had_ime_input || self.ivars().forward_key_to_app.get()) {
                 let key_event = create_key_event(&event, true, event.isARepeat());
@@ -589,6 +611,7 @@ define_class!(
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
             let _entered = debug_span!("keyUp:").entered();
+            self.ivars().key_held.set(false);
 
             let event = replace_event(event, self.option_as_alt());
             self.update_modifiers(&event, false);
@@ -667,6 +690,7 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let _entered = debug_span!("mouseDown:").entered();
+            self.close_accent_menu();
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Pressed);
         }
@@ -909,6 +933,8 @@ impl WinitView {
             forward_key_to_app: Default::default(),
             in_key_down: Default::default(),
             input_context_called: Default::default(),
+            key_held: Default::default(),
+            accent_menu_open: Default::default(),
             last_key_text: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
@@ -1015,6 +1041,16 @@ impl WinitView {
         self.window().backingScaleFactor() as f64
     }
 
+    fn input_context_called(&self) {
+        self.ivars().input_context_called.set(true);
+        self.close_accent_menu();
+    }
+
+    fn close_accent_menu(&self) {
+        self.ivars().key_held.set(false);
+        self.ivars().accent_menu_open.set(false);
+    }
+
     fn is_ime_enabled(&self) -> bool {
         !matches!(self.ivars().ime_state.get(), ImeState::Disabled)
     }
@@ -1094,6 +1130,7 @@ impl WinitView {
     pub(super) fn disable_ime(&self) {
         // see above
         self.ivars().ime_capabilities.set(None);
+        self.close_accent_menu();
         if self.ivars().ime_state.get() != ImeState::Disabled {
             self.ivars().ime_state.set(ImeState::Disabled);
             self.queue_event(WindowEvent::Ime(Ime::Disabled));
