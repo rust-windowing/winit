@@ -351,7 +351,22 @@ pub struct XkbContext {
 
 impl XkbContext {
     pub fn new() -> Result<Self, Error> {
-        let context = unsafe { (XKBH.xkb_context_new)(xkb_context_flags::XKB_CONTEXT_NO_FLAGS) };
+        let mut context =
+            unsafe { (XKBH.xkb_context_new)(xkb_context_flags::XKB_CONTEXT_NO_FLAGS) };
+
+        // libxkbcommon refuses to create a context when none of its default include paths
+        // exists, e.g. when xkeyboard-config is not installed. Winit only compiles complete
+        // keymaps received from the compositor or the X server, which never need the include
+        // paths, so carry on without them instead of failing.
+        if context.is_null() {
+            warn!(
+                "no xkb include path found (is xkeyboard-config installed?), creating the xkb \
+                 context without default include paths"
+            );
+            context = unsafe {
+                (XKBH.xkb_context_new)(xkb_context_flags::XKB_CONTEXT_NO_DEFAULT_INCLUDES)
+            };
+        }
 
         let context = match NonNull::new(context) {
             Some(context) => context,
