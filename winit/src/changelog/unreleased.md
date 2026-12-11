@@ -42,37 +42,11 @@ changelog entry.
 
 - Bump MSRV from `1.86` to `1.88`.
 
-## Unreleased
-
-### Added
-
-- Add `EventLoop::from_backend`, `backend`, `backend_mut`, and `into_backend` to support external `EventLoopProvider` implementations.
-- Add `pump_events_ext`, `run_on_demand_ext`, `into_register`, `into_never_return`, and (on Unix) `as_fd_ext` to `EventLoop` and `EventLoopProvider`.
-- Add `WindowType::Dialog` and `WindowAttributes::with_modal()`, implemented on Wayland, Windows, macOS and iOS. On Wayland, a normal window with the same parent is created if the compositor lacks `xdg-dialog-v1`.
-
-### Changed
-
-- Make `EventLoopProvider`, `EventLoopExtPumpEvents`, `EventLoopExtRunOnDemand`, `EventLoopExtRegister`, and `EventLoopExtNeverReturn` `dyn`-compatible, and change `EventLoop::run_app` to accept `Box<dyn ApplicationHandler>`.
-- On Wayland, a window created with a parent window now calls `xdg_toplevel.set_parent` with that
-  parent, and is closed together with its parent: it receives `WindowEvent::Destroyed` and no
-  further events. The window stays visible until the application drops it, and so does its parent,
-  which is only destroyed once all its child windows and popups have been dropped.
-- On Wayland, creating a window whose parent is not a Wayland window, not a window created by the
-  same event loop, or a popup now fails with `CreateWindowError::InvalidAttribute`. Previously,
-  the parent was silently ignored.
-
-### Removed
-
-- Remove `AsFd` and `AsRawFd` implementations on `EventLoop` (use `EventLoop::as_fd_ext` instead), and remove direct `EventLoopExtPumpEvents`, `EventLoopExtRunOnDemand`, `EventLoopExtRegister`, and `EventLoopExtNeverReturn` implementations on `EventLoop` (use the corresponding `*_ext` / `into_*` methods instead).
-
 ### Fixed
 
-- Fix `RgbaIcon::new` and `CustomCursorSource::from_rgba` rejecting every valid
-  RGBA buffer.
-- On macOS, fix text selected from the Character Viewer not producing an IME commit.
-- On Wayland, fix text not being copied to some application due to missing some mime types.
-- On macOS, fix SVGs not working with data transfer APIs.
-- On Windows, fix SVGs not working with data transfer APIs.
-- On Windows, fix incorrect detection of the system theme.
+- On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
+
+## Unreleased
+
