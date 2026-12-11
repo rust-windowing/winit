@@ -22,7 +22,7 @@ use winit_core::event::{
     DeviceEvent, ElementState, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta,
     PointerKind, PointerSource, TouchPhase, WindowEvent,
 };
-use winit_core::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
+use winit_core::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 use winit_core::window::ImeCapabilities;
 
 use super::app_state::AppState;
@@ -50,6 +50,18 @@ impl Default for CursorState {
 ///
 /// The application's text is not known, so this is an arbitrary location with room before it.
 const CURSOR_LOCATION: NSUInteger = 1 << 30;
+
+/// The accent menu of a held key, as far as the input context's calls show it.
+#[derive(Debug, Eq, PartialEq, Clone, Copy, Default)]
+enum AccentMenu {
+    #[default]
+    Closed,
+    /// The input context keeps the repeats of a held key.
+    KeyHeld,
+    /// The input context asked for the caret while a key was held, to place the menu. It keeps
+    /// the keys that work the menu.
+    Open,
+}
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Default)]
 enum ImeState {
@@ -152,12 +164,7 @@ pub struct ViewState {
     /// True if the input context called back while `keyDown:` ran `interpretKeyEvents`.
     input_context_called: Cell<bool>,
 
-    /// True while the input context keeps the repeats of a held key.
-    key_held: Cell<bool>,
-
-    /// True once the input context asked for the caret while a key was held, to place the
-    /// accent menu. It keeps the keys that work the menu.
-    accent_menu_open: Cell<bool>,
+    accent_menu: Cell<AccentMenu>,
 
     /// The text of the last key press sent to the application.
     last_key_text: RefCell<String>,
@@ -278,21 +285,20 @@ define_class!(
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
             let _entered = debug_span!("selectedRange").entered();
-            if self.ivars().key_held.get() {
-                self.ivars().accent_menu_open.set(true);
+            self.caret_queried();
+            if self.ivars().ime_capabilities.get().is_none() {
+                // Documented to return `{NSNotFound, 0}` if there is no selection.
+                return NSRange::new(NSNotFound as NSUInteger, 0);
             }
             let marked_length = self.ivars().marked_text.borrow().length();
-            if self.ivars().ime_capabilities.get().is_some() && marked_length > 0 {
+            if marked_length > 0 {
                 // Report a caret at the end of the marked text. Dictation refuses to start
                 // without a valid insertion point.
                 NSRange::new(marked_length, 0)
-            } else if self.ivars().ime_capabilities.get().is_some() {
+            } else {
                 // The accent menu of a held key replaces the character before the caret, so it
                 // needs a caret with room before it.
                 NSRange::new(CURSOR_LOCATION, 0)
-            } else {
-                // Documented to return `{NSNotFound, 0}` if there is no selection.
-                NSRange::new(NSNotFound as NSUInteger, 0)
             }
         }
 
@@ -407,9 +413,7 @@ define_class!(
             _actual_range: *mut NSRange,
         ) -> NSRect {
             let _entered = debug_span!("firstRectForCharacterRange:actualRange:").entered();
-            if self.ivars().key_held.get() {
-                self.ivars().accent_menu_open.set(true);
-            }
+            self.caret_queried();
 
             // Guard when the view is no longer in a window during teardown.
             let Some(window) = (**self).window() else {
@@ -555,12 +559,14 @@ define_class!(
             // we must send the `KeyboardInput` event during IME if it triggered
             // `doCommandBySelector`. (doCommandBySelector means that the keyboard input
             // is not handled by IME and should be handled by the application)
-            if self.ivars().ime_capabilities.get().is_some() {
+            let is_repeat = event.isARepeat();
+            let ime_allowed = self.ivars().ime_capabilities.get().is_some();
+            if ime_allowed {
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 self.ivars().in_key_down.set(true);
                 self.ivars().input_context_called.set(false);
-                if event.isARepeat() {
-                    self.ivars().key_held.set(true);
+                if is_repeat && self.ivars().accent_menu.get() == AccentMenu::Closed {
+                    self.ivars().accent_menu.set(AccentMenu::KeyHeld);
                 }
                 self.interpretKeyEvents(&events_for_nsview);
                 self.ivars().in_key_down.set(false);
@@ -588,16 +594,19 @@ define_class!(
             // The input context calls nothing back for a key it keeps, but also for some it passes
             // on, such as Cmd shortcuts. So only a held key's repeats and the keys working its
             // accent menu count as kept.
-            let kept_by_input_context = self.ivars().ime_capabilities.get().is_some()
+            let kept_by_input_context = ime_allowed
                 && !self.ivars().input_context_called.get()
-                && (event.isARepeat() || self.ivars().accent_menu_open.get());
-            if kept_by_input_context && event.keyCode() == 53 {
+                && (is_repeat || self.ivars().accent_menu.get() == AccentMenu::Open);
+            if kept_by_input_context
+                && scancode_to_physicalkey(event.keyCode() as u32)
+                    == PhysicalKey::Code(KeyCode::Escape)
+            {
                 // Escape closed the menu.
-                self.ivars().accent_menu_open.set(false);
+                self.close_accent_menu();
             }
 
             if !kept_by_input_context && (!had_ime_input || self.ivars().forward_key_to_app.get()) {
-                let key_event = create_key_event(&event, true, event.isARepeat());
+                let key_event = create_key_event(&event, true, is_repeat);
                 *self.ivars().last_key_text.borrow_mut() =
                     key_event.text.as_deref().unwrap_or_default().to_owned();
                 self.queue_event(WindowEvent::KeyboardInput {
@@ -611,7 +620,9 @@ define_class!(
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
             let _entered = debug_span!("keyUp:").entered();
-            self.ivars().key_held.set(false);
+            if self.ivars().accent_menu.get() == AccentMenu::KeyHeld {
+                self.close_accent_menu();
+            }
 
             let event = replace_event(event, self.option_as_alt());
             self.update_modifiers(&event, false);
@@ -933,8 +944,7 @@ impl WinitView {
             forward_key_to_app: Default::default(),
             in_key_down: Default::default(),
             input_context_called: Default::default(),
-            key_held: Default::default(),
-            accent_menu_open: Default::default(),
+            accent_menu: Default::default(),
             last_key_text: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
@@ -1047,8 +1057,14 @@ impl WinitView {
     }
 
     fn close_accent_menu(&self) {
-        self.ivars().key_held.set(false);
-        self.ivars().accent_menu_open.set(false);
+        self.ivars().accent_menu.set(AccentMenu::Closed);
+    }
+
+    /// The input context asks for the caret to place the accent menu of a held key.
+    fn caret_queried(&self) {
+        if self.ivars().accent_menu.get() == AccentMenu::KeyHeld {
+            self.ivars().accent_menu.set(AccentMenu::Open);
+        }
     }
 
     fn is_ime_enabled(&self) -> bool {
