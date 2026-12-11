@@ -234,6 +234,8 @@ define_class!(
             // easily fall out of synchrony with reality. This requires us to emit
             // a synthetic ModifiersChanged event when we lose focus.
             self.view().reset_modifiers();
+            // The accent menu closes with the window's focus.
+            self.view().close_accent_menu();
 
             self.queue_event(WindowEvent::Focused(false));
         }

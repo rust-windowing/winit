@@ -1056,7 +1056,7 @@ impl WinitView {
         self.close_accent_menu();
     }
 
-    fn close_accent_menu(&self) {
+    pub(super) fn close_accent_menu(&self) {
         self.ivars().accent_menu.set(AccentMenu::Closed);
     }
 
