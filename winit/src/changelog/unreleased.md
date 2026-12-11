@@ -47,3 +47,8 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 
 ## Unreleased
+
+### Fixed
+
+- On macOS, fix panic in `MonitorHandle::current_video_mode` and
+  `MonitorHandle::video_modes` when the monitor has been disconnected.

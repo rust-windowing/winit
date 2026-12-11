@@ -134,9 +134,8 @@ impl MonitorHandle {
     }
 
     fn refresh_rate_millihertz(&self) -> Option<NonZeroU32> {
-        let current_display_mode =
-            NativeDisplayMode(CGDisplayCopyDisplayMode(self.display_id()).unwrap());
-        refresh_rate_millihertz(self.display_id(), &current_display_mode)
+        let mode = current_display_mode(self.display_id())?;
+        refresh_rate_millihertz(self.display_id(), &mode)
     }
 
     pub fn video_mode_handles(&self) -> impl Iterator<Item = VideoModeHandle> + 'static {
@@ -239,7 +238,7 @@ impl MonitorHandleProvider for MonitorHandle {
     }
 
     fn current_video_mode(&self) -> Option<VideoMode> {
-        let mode = NativeDisplayMode(CGDisplayCopyDisplayMode(self.display_id()).unwrap());
+        let mode = current_display_mode(self.display_id())?;
         let refresh_rate_millihertz = refresh_rate_millihertz(self.display_id(), &mode);
         Some(VideoModeHandle::new(self.clone(), mode, refresh_rate_millihertz).mode)
     }
@@ -334,6 +333,11 @@ pub(crate) fn flip_window_screen_coordinates(frame: NSRect) -> NSPoint {
     NSPoint::new(frame.origin.x, y)
 }
 
+/// `None` if the display is no longer connected.
+fn current_display_mode(id: CGDirectDisplayID) -> Option<NativeDisplayMode> {
+    CGDisplayCopyDisplayMode(id).map(NativeDisplayMode)
+}
+
 fn refresh_rate_millihertz(id: CGDirectDisplayID, mode: &NativeDisplayMode) -> Option<NonZeroU32> {
     let refresh_rate = CGDisplayMode::refresh_rate(Some(&mode.0));
     if refresh_rate > 0.0 {
@@ -414,5 +418,14 @@ mod tests {
 
         let handle = MonitorHandle(CFUUID::new(None).unwrap());
         assert_eq!(handle.display_id(), 0);
+    }
+
+    /// `CGDisplayCopyDisplayMode` returns null once a display has been unplugged.
+    #[test]
+    fn disconnected_display_mode() {
+        let _ = CGMainDisplayID();
+
+        // Assume there are never this many monitors connected.
+        assert!(current_display_mode(10000).is_none());
     }
 }
