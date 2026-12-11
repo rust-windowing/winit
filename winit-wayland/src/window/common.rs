@@ -13,7 +13,7 @@ use winit_core::event::{Ime, WindowEvent};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, WindowId, WindowLevel,
+    TiledEdges, UserAttentionType, WindowId, WindowLevel,
 };
 
 use crate::window::Handles;
@@ -264,6 +264,12 @@ impl WindowCommon {
     pub(crate) fn is_maximized(&self) -> bool {
         let s = self.state.lock().unwrap();
         s.is_maximized()
+    }
+
+    /// Only meaningful for a top-level surface.
+    pub(super) fn tiled_edges(&self) -> Option<TiledEdges> {
+        let s = self.state.lock().ok()?;
+        s.tiled_edges()
     }
 
     /// Only meaningful for a top-level surface.

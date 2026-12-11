@@ -11,7 +11,7 @@ use sctk::globals::GlobalData;
 use sctk::reexports::client::backend::ObjectId;
 use sctk::reexports::client::protocol::wl_shm::WlShm;
 use sctk::reexports::client::{Proxy, QueueHandle};
-use sctk::reexports::csd_frame::DecorationsFrame;
+use sctk::reexports::csd_frame::{DecorationsFrame, WindowState as XdgWindowState};
 use sctk::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 use sctk::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -27,7 +27,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
-use winit_core::window::{ResizeDirection, Theme, WindowAttributes, WindowId};
+use winit_core::window::{ResizeDirection, Theme, TiledEdges, WindowAttributes, WindowId};
 
 use crate::event_loop::OwnedDisplayHandle;
 use crate::seat::{
@@ -609,6 +609,16 @@ impl WindowState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn tiled_edges(&self) -> Option<TiledEdges> {
+        let last_configure = match &self.window {
+            WindowType::Window { last_configure, .. } => last_configure,
+            WindowType::Dialog { last_configure, .. } => last_configure,
+            WindowType::Popup { .. } => return None,
+        };
+
+        last_configure.as_ref().map(|configure| tiled_edges_from_xdg(configure.state))
+    }
+
     /// Get the scale factor of the window.
     #[inline]
     pub fn scale_factor(&self) -> f64 {
@@ -896,6 +906,15 @@ impl Drop for WindowState {
         // NOTE: the wl_surface used by the window is being cleaned up when
         // dropping SCTK `Window`.
     }
+}
+
+fn tiled_edges_from_xdg(state: XdgWindowState) -> TiledEdges {
+    let mut edges = TiledEdges::empty();
+    edges.set(TiledEdges::TOP, state.contains(XdgWindowState::TILED_TOP));
+    edges.set(TiledEdges::RIGHT, state.contains(XdgWindowState::TILED_RIGHT));
+    edges.set(TiledEdges::BOTTOM, state.contains(XdgWindowState::TILED_BOTTOM));
+    edges.set(TiledEdges::LEFT, state.contains(XdgWindowState::TILED_LEFT));
+    edges
 }
 
 fn resize_direction_to_xdg(direction: ResizeDirection) -> XdgResizeEdge {

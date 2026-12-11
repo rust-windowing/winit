@@ -1263,6 +1263,17 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// - **iOS / Android / Web:** Unsupported.
     fn is_maximized(&self) -> bool;
 
+    /// Returns the edges on which the window is currently tiled against the desktop or other
+    /// windows.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - **iOS / Android / Web / macOS / Windows / X11 / Orbital:** Unsupported. Always returns
+    ///   `None`.
+    fn tiled_edges(&self) -> Option<TiledEdges> {
+        None
+    }
+
     /// Set the window's fullscreen state.
     ///
     /// ## Platform-specific
@@ -1809,6 +1820,21 @@ impl From<ResizeDirection> for CursorIcon {
             SouthWest => CursorIcon::SwResize,
             West => CursorIcon::WResize,
         }
+    }
+}
+
+bitflags::bitflags! {
+    /// The edges on which a window is tiled against the screen or another window.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct TiledEdges: u32 {
+        /// The top edge is tiled.
+        const TOP  = 1 << 0;
+        /// The right edge is tiled.
+        const RIGHT  = 1 << 1;
+        /// The bottom edge is tiled.
+        const BOTTOM  = 1 << 2;
+        /// The left edge is tiled.
+        const LEFT  = 1 << 3;
     }
 }
 

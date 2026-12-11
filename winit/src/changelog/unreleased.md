@@ -32,7 +32,6 @@ with it, the migration guide should be added below the entry, like:
   To migrate it we should do X, Y, and then Z, for example:
 
   // Code snippet.
-
 ```
 
 The migration guide could reference other migration examples in the current
@@ -47,3 +46,8 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 
 ## Unreleased
+
+### Added
+
+- Add `TiledEdges` bitflags and `Window::tiled_edges()`, implemented on Wayland.
+- Add `WindowEvent::Tiled` to report tiling state changes from the compositor.
