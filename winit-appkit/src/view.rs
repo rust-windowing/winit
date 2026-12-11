@@ -46,6 +46,11 @@ impl Default for CursorState {
     }
 }
 
+/// The caret location reported by `selectedRange` when there is no marked text.
+///
+/// The application's text is not known, so this is an arbitrary location with room before it.
+const CURSOR_LOCATION: NSUInteger = 1 << 30;
+
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Default)]
 enum ImeState {
     #[default]
@@ -143,6 +148,12 @@ pub struct ViewState {
 
     /// True while `keyDown:` runs `interpretKeyEvents`.
     in_key_down: Cell<bool>,
+
+    /// True if the input context called back while `keyDown:` ran `interpretKeyEvents`.
+    input_context_called: Cell<bool>,
+
+    /// The text of the last key press sent to the application.
+    last_key_text: RefCell<String>,
 
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
 
@@ -260,10 +271,15 @@ define_class!(
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
             let _entered = debug_span!("selectedRange").entered();
-            if self.ivars().ime_capabilities.get().is_some() {
+            let marked_length = self.ivars().marked_text.borrow().length();
+            if self.ivars().ime_capabilities.get().is_some() && marked_length > 0 {
                 // Report a caret at the end of the marked text. Dictation refuses to start
                 // without a valid insertion point.
-                NSRange::new(self.ivars().marked_text.borrow().length(), 0)
+                NSRange::new(marked_length, 0)
+            } else if self.ivars().ime_capabilities.get().is_some() {
+                // The accent menu of a held key replaces the character before the caret, so it
+                // needs a caret with room before it.
+                NSRange::new(CURSOR_LOCATION, 0)
             } else {
                 // Documented to return `{NSNotFound, 0}` if there is no selection.
                 NSRange::new(NSNotFound as NSUInteger, 0)
@@ -279,6 +295,7 @@ define_class!(
         ) {
             // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             let _entered = debug_span!("setMarkedText:selectedRange:replacementRange:").entered();
+            self.ivars().input_context_called.set(true);
 
             let (marked_text, string) = if let Some(string) =
                 string.downcast_ref::<NSAttributedString>()
@@ -333,6 +350,7 @@ define_class!(
         #[unsafe(method(unmarkText))]
         fn unmark_text(&self) {
             let _entered = debug_span!("unmarkText").entered();
+            self.ivars().input_context_called.set(true);
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -392,9 +410,9 @@ define_class!(
         }
 
         #[unsafe(method(insertText:replacementRange:))]
-        fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
+        fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             let _entered = debug_span!("insertText:replacementRange:").entered();
+            self.ivars().input_context_called.set(true);
 
             let string = if let Some(string) = string.downcast_ref::<NSAttributedString>() {
                 string.string().to_string()
@@ -429,19 +447,31 @@ define_class!(
                     *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
                     self.ivars().ime_state.set(ImeState::Ground);
                 }
-            } else if !self.ivars().in_key_down.get()
+            } else if (!self.ivars().in_key_down.get()
+                || replacement_range.location != NSNotFound as NSUInteger)
                 && self.ivars().ime_capabilities.get().is_some()
                 && !string.is_empty()
                 && !is_control
             {
-                // Text sent outside of a key press, e.g. from the emoji picker.
+                // Text sent outside of a key press, e.g. from the emoji picker, or text replacing
+                // the character before the caret, e.g. from the accent menu of a held key.
                 // No `KeyboardInput` event will carry it, so commit it directly.
                 if self.ivars().ime_state.get() == ImeState::Disabled {
                     *self.ivars().input_source.borrow_mut() = self.current_input_source();
                     self.ivars().ime_state.set(ImeState::Ground);
                     self.queue_event(WindowEvent::Ime(Ime::Enabled));
                 }
+                if let Some(before_bytes) = self.replaced_bytes_before_caret(replacement_range) {
+                    self.queue_event(WindowEvent::Ime(Ime::DeleteSurrounding {
+                        before_bytes,
+                        after_bytes: 0,
+                    }));
+                }
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                if self.ivars().in_key_down.get() {
+                    // Swallow the key that picked the text.
+                    self.ivars().ime_state.set(ImeState::Committed);
+                }
             }
         }
 
@@ -450,6 +480,7 @@ define_class!(
         #[unsafe(method(doCommandBySelector:))]
         fn do_command_by_selector(&self, command: Sel) {
             let _entered = debug_span!("doCommandBySelector:").entered();
+            self.ivars().input_context_called.set(true);
 
             // We shouldn't forward any character from just committed text, since we'll end up
             // sending it twice with some IMEs like Korean one. We'll also always send
@@ -514,6 +545,7 @@ define_class!(
             if self.ivars().ime_capabilities.get().is_some() {
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 self.ivars().in_key_down.set(true);
+                self.ivars().input_context_called.set(false);
                 self.interpretKeyEvents(&events_for_nsview);
                 self.ivars().in_key_down.set(false);
 
@@ -537,8 +569,15 @@ define_class!(
                 _ => old_ime_state != self.ivars().ime_state.get(),
             };
 
-            if !had_ime_input || self.ivars().forward_key_to_app.get() {
+            // The input context kept the key without calling back, e.g. a repeat of a held key or
+            // a key choosing in its accent menu.
+            let kept_by_input_context = self.ivars().ime_capabilities.get().is_some()
+                && !self.ivars().input_context_called.get();
+
+            if !kept_by_input_context && (!had_ime_input || self.ivars().forward_key_to_app.get()) {
                 let key_event = create_key_event(&event, true, event.isARepeat());
+                *self.ivars().last_key_text.borrow_mut() =
+                    key_event.text.as_deref().unwrap_or_default().to_owned();
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: None,
                     event: key_event,
@@ -869,6 +908,8 @@ impl WinitView {
             ime_capabilities: Default::default(),
             forward_key_to_app: Default::default(),
             in_key_down: Default::default(),
+            input_context_called: Default::default(),
+            last_key_text: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
             option_as_alt: Cell::new(option_as_alt),
@@ -976,6 +1017,31 @@ impl WinitView {
 
     fn is_ime_enabled(&self) -> bool {
         !matches!(self.ivars().ime_state.get(), ImeState::Disabled)
+    }
+
+    /// Converts a replacement range ending at the caret into the UTF-8 length of the text it
+    /// covers, taken from the last key press. Only the accent menu of a held key sends such a
+    /// range: it replaces the character the held key typed.
+    fn replaced_bytes_before_caret(&self, range: NSRange) -> Option<usize> {
+        if range.location == NSNotFound as NSUInteger || range.length == 0 {
+            return None;
+        }
+        let last_key_text = self.ivars().last_key_text.borrow();
+        let mut utf16_len = 0;
+        let mut utf8_len = 0;
+        for c in last_key_text.chars().rev() {
+            if utf16_len >= range.length {
+                break;
+            }
+            utf16_len += c.len_utf16();
+            utf8_len += c.len_utf8();
+        }
+        if range.end() == CURSOR_LOCATION && utf16_len == range.length {
+            Some(utf8_len)
+        } else {
+            tracing::warn!("ignoring replacement range {range:?} not covering the last key press");
+            None
+        }
     }
 
     fn current_input_source(&self) -> String {

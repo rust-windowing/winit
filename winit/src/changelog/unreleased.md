@@ -49,6 +49,7 @@ changelog entry.
 - On X11, reset the drag and drop state when a drag operation ends. A later drag no longer reuses the state of a previous drag.
 - On macOS, fix text from the emoji picker and other sources outside a key press being dropped.
 - On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
+- On macOS, fix the accent menu of a held key: send the picked letter as `Ime::DeleteSurrounding` and `Ime::Commit` replacing the typed one, and stop sending the keys that the menu handles.
 
 ### Changed
 
