@@ -47,3 +47,8 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 
 ## Unreleased
+
+### Fixed
+
+- On Windows, fix the event loop waiting forever after a panic in
+  `about_to_wait` when no message arrives, such as in tests without a window.
