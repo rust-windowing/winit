@@ -43,3 +43,9 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On Wayland and X11, don't panic with `XKBNotFound` when no xkb data
+  (xkeyboard-config) is installed; keymaps from the compositor or the X server
+  don't need it.
