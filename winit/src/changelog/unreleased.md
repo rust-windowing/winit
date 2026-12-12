@@ -53,6 +53,7 @@ changelog entry.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 - On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
 - On macOS, implement the surrounding text capability.
+- On macOS, fix the accent menu of a held key: stop sending the keys that the menu handles to the application, except Cmd shortcuts.
 
 ## Unreleased
 
