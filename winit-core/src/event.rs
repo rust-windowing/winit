@@ -31,7 +31,18 @@ pub enum StartCause {
 
     /// Sent if the OS has new events to send to the window, after a wait was requested. Contains
     /// the moment the wait was requested and the resume time, if requested.
-    WaitCancelled { start: Instant, requested_resume: Option<Instant> },
+    WaitCancelled {
+        /// The moment the event loop started waiting for new events.
+        ///
+        /// This is not the time the event loop itself was started.
+        start: Instant,
+        /// The resume time requested with [`ControlFlow::WaitUntil`], which has not been reached
+        /// yet, or `None` if no resume time was requested (e.g. with [`ControlFlow::Wait`]).
+        ///
+        /// [`ControlFlow::WaitUntil`]: crate::event_loop::ControlFlow::WaitUntil
+        /// [`ControlFlow::Wait`]: crate::event_loop::ControlFlow::Wait
+        requested_resume: Option<Instant>,
+    },
 
     /// Sent if the event loop is being resumed after the loop's control flow was set to
     /// [`ControlFlow::Poll`].
