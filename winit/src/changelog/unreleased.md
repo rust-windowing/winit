@@ -50,6 +50,7 @@ changelog entry.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
 - On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
 - On macOS, implement the surrounding text capability.
+- On macOS, fix the accent menu of a held key: stop sending the keys that the menu handles to the application, except Cmd shortcuts.
 
 ## Unreleased
 
