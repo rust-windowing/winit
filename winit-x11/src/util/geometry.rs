@@ -55,6 +55,7 @@ impl FrameExtents {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameExtentsHeuristicPath {
+    RootChild,
     Supported,
     UnsupportedNested,
     UnsupportedBordered,
