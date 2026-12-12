@@ -13,7 +13,7 @@ use tracing::{debug, info, warn};
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::Cursor;
 use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
-use winit_core::event::{SurfaceSizeWriter, WindowEvent};
+use winit_core::event::{DeviceId, SurfaceSizeWriter, WindowEvent};
 use winit_core::event_loop::AsyncRequestSerial;
 use winit_core::icon::RgbaIcon;
 use winit_core::monitor::{
@@ -358,7 +358,7 @@ impl Drop for Window {
 
 #[derive(Debug)]
 pub struct SharedState {
-    pub cursor_pos: Option<(f64, f64)>,
+    pub cursor_pos: Option<(DeviceId, PhysicalPosition<f64>)>,
     pub size: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
     pub inner_position: Option<(i32, i32)>,

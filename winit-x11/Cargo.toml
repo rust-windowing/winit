@@ -45,6 +45,7 @@ xkbcommon-dl = { workspace = true, features = ["x11"] }
 
 [dev-dependencies]
 winit.workspace = true
+x11rb = { workspace = true, features = ["xtest"] }
 
 [package.metadata.docs.rs]
 all-features = true
