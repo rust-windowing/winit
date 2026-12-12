@@ -1279,12 +1279,18 @@ impl EventProcessor {
                 is_macos_activation_click: false,
             },
 
-            // Suppress emulated scroll wheel clicks, since we handle the real motion events for
-            // those. In practice, even clicky scroll wheels appear to be reported by
-            // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
-            // special-case these button presses.
-            4..=7 => match state {
-                ElementState::Pressed => WindowEvent::MouseWheel {
+            4..=7 => {
+                if state == ElementState::Released {
+                    return;
+                }
+
+                // Moving the window under a stationary pointer need not generate XI_Motion.
+                // MouseWheel has no position, so report the button's coordinates first.
+                if self.update_mouse_position(event, app).is_none() {
+                    return;
+                }
+
+                WindowEvent::MouseWheel {
                     device_id,
                     source: ScrollSource::Wheel,
                     delta: match event.detail {
@@ -1295,8 +1301,7 @@ impl EventProcessor {
                         _ => unreachable!(),
                     },
                     phase: TouchPhase::Moved,
-                },
-                ElementState::Released => return,
+                }
             },
 
             x @ 8..37 => WindowEvent::PointerButton {
@@ -1324,6 +1329,32 @@ impl EventProcessor {
         app.window_event(&self.target, window_id, event);
     }
 
+    fn update_mouse_position(
+        &self,
+        event: &XIDeviceEvent,
+        app: &mut dyn ApplicationHandler,
+    ) -> Option<WindowId> {
+        let window = event.event as xproto::Window;
+        let window_id = mkwid(window);
+        let device_id = mkdid(event.deviceid as xinput::DeviceId);
+        let position = PhysicalPosition::new(event.event_x, event.event_y);
+        let moved = self.with_window(window, |window| {
+            util::maybe_change(&mut window.shared_state_lock().cursor_pos, (device_id, position))
+        })?;
+
+        if moved {
+            let event = WindowEvent::PointerMoved {
+                device_id: Some(device_id),
+                primary: true,
+                position,
+                source: PointerSource::Mouse,
+            };
+            app.window_event(&self.target, window_id, event);
+        }
+
+        Some(window_id)
+    }
+
     fn xinput2_mouse_motion(&self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {
         // Set the timestamp.
         self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
@@ -1338,28 +1369,7 @@ impl EventProcessor {
         };
 
         let device_id = Some(mkdid(event.deviceid as xinput::DeviceId));
-        let window = event.event as xproto::Window;
-        let window_id = mkwid(window);
-        let new_cursor_pos = (event.event_x, event.event_y);
-
-        let cursor_moved = self.with_window(window, |window| {
-            let mut shared_state_lock = window.shared_state_lock();
-            util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos)
-        });
-
-        if cursor_moved == Some(true) {
-            let position = PhysicalPosition::new(event.event_x, event.event_y);
-
-            let event = WindowEvent::PointerMoved {
-                device_id,
-                primary: true,
-                position,
-                source: PointerSource::Mouse,
-            };
-            app.window_event(&self.target, window_id, event);
-        } else if cursor_moved.is_none() {
-            return;
-        }
+        let Some(window_id) = self.update_mouse_position(event, app) else { return };
 
         // More gymnastics, for self.devices
         let mask = unsafe {
@@ -1457,7 +1467,10 @@ impl EventProcessor {
 
         // Leave, FocusIn, and FocusOut can be received by a window that's already
         // been destroyed, which the user presumably doesn't want to deal with.
-        if self.window_exists(window) {
+        if let Some(window_ref) = self.with_window(window, Arc::clone) {
+            // A later enter may put the pointer at a different local position
+            // without generating a motion event.
+            window_ref.shared_state_lock().cursor_pos = None;
             let window_id = mkwid(window);
             let event = WindowEvent::PointerLeft {
                 device_id: Some(mkdid(event.deviceid as xinput::DeviceId)),
@@ -1514,6 +1527,10 @@ impl EventProcessor {
             .borrow()
             .get(&mkdid(xev.deviceid as xinput::DeviceId))
             .map(|device| mkdid(device.attachment as xinput::DeviceId));
+
+        self.with_window(window, |window| {
+            window.shared_state_lock().cursor_pos = device_id.map(|id| (id, position));
+        });
 
         let event = WindowEvent::PointerMoved {
             device_id,
