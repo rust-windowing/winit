@@ -891,16 +891,9 @@ impl EventProcessor {
         let new_outer_position = if let (Some(position), false) = (position, moved) {
             position
         } else {
+            // The window may already be gone while ConfigureNotify is still queued.
+            let Ok(frame_extents) = window.frame_extents() else { return };
             let mut shared_state_lock = window.shared_state_lock();
-
-            // We need to convert client area position to window position.
-            let frame_extents =
-                shared_state_lock.frame_extents.as_ref().cloned().unwrap_or_else(|| {
-                    let frame_extents =
-                        self.target.xconn.get_frame_extents_heuristic(xwindow, self.target.root);
-                    shared_state_lock.frame_extents = Some(frame_extents.clone());
-                    frame_extents
-                });
             let outer =
                 frame_extents.inner_pos_to_outer(new_inner_position.0, new_inner_position.1);
             shared_state_lock.position = Some(outer);
