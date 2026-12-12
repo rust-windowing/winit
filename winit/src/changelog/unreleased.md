@@ -49,6 +49,7 @@ changelog entry.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
 - On macOS, fix dictation not starting by reporting a valid `selectedRange` while IME is allowed.
 - On macOS, implement the surrounding text capability.
+- On macOS, fix the accent menu of a held key: stop sending the keys that the menu handles to the application, except Cmd shortcuts.
 
 ## Unreleased
 
