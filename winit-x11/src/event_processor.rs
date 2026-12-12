@@ -850,24 +850,29 @@ impl EventProcessor {
             None => return,
         };
 
-        // So apparently...
-        // `XSendEvent` (synthetic `ConfigureNotify`) -> position relative to root
-        // `XConfigureNotify` (real `ConfigureNotify`) -> position relative to parent
+        // Synthetic ConfigureNotify uses root coordinates. A real event is relative
+        // to the parent, which may be a window manager's frame or the root itself.
         // https://tronche.com/gui/x/icccm/sec-4.html#s-4.1.5
-        // We don't want to send `Moved` when this is false, since then every `SurfaceResized`
-        // (whether the window moved or not) is accompanied by an extraneous `Moved` event
-        // that has a position relative to the parent window.
         let is_synthetic = xev.send_event == xlib::True;
 
         // These are both in physical space.
         let new_surface_size = (xev.width as u32, xev.height as u32);
         let new_inner_position = (xev.x, xev.y);
 
-        let (mut resized, moved) = {
+        let (mut resized, moved, parent_is_root) = {
             let mut shared_state_lock = window.shared_state_lock();
 
             let resized = util::maybe_change(&mut shared_state_lock.size, new_surface_size);
-            let moved = if is_synthetic {
+            // For a direct child of the root the server border is the entire frame.
+            // Use the event's geometry even if a later reparent is already queued.
+            if shared_state_lock.parent_is_root && !is_synthetic {
+                shared_state_lock.frame_extents = Some(util::FrameExtentsHeuristic {
+                    frame_extents: util::FrameExtents::from_border(xev.border_width as u32),
+                    heuristic_path: util::FrameExtentsHeuristicPath::RootChild,
+                });
+            }
+
+            let moved = if is_synthetic || shared_state_lock.parent_is_root {
                 util::maybe_change(&mut shared_state_lock.inner_position, new_inner_position)
             } else {
                 // Detect when frame extents change.
@@ -883,12 +888,16 @@ impl EventProcessor {
                 }
                 false
             };
-            (resized, moved)
+            (resized, moved, shared_state_lock.parent_is_root)
         };
 
         let position = window.shared_state_lock().position;
 
-        let new_outer_position = if let (Some(position), false) = (position, moved) {
+        let new_outer_position = if parent_is_root {
+            // A later reparent may already have changed the frame on the server.
+            window.shared_state_lock().position = Some(new_inner_position);
+            new_inner_position
+        } else if let (Some(position), false) = (position, moved) {
             position
         } else {
             let mut shared_state_lock = window.shared_state_lock();
@@ -905,16 +914,18 @@ impl EventProcessor {
                 frame_extents.inner_pos_to_outer(new_inner_position.0, new_inner_position.1);
             shared_state_lock.position = Some(outer);
 
-            // Unlock shared state to prevent deadlock in callback below
-            drop(shared_state_lock);
-
-            if moved {
-                app.window_event(&self.target, window_id, WindowEvent::Moved(outer.into()));
-            }
             outer
         };
 
-        if is_synthetic {
+        if moved {
+            app.window_event(
+                &self.target,
+                window_id,
+                WindowEvent::Moved(new_outer_position.into()),
+            );
+        }
+
+        if is_synthetic || parent_is_root {
             let mut shared_state_lock = window.shared_state_lock();
             // If we don't use the existing adjusted value when available, then the user can screw
             // up the resizing by dragging across monitors *without* dropping the
@@ -1022,7 +1033,7 @@ impl EventProcessor {
         self.target.xconn.update_cached_wm_info(self.target.root);
 
         self.with_window(xev.window as xproto::Window, |window| {
-            window.invalidate_cached_frame_extents();
+            window.reparented(xev.parent as xproto::Window);
         });
     }
 

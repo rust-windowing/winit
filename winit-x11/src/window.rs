@@ -362,6 +362,7 @@ pub struct SharedState {
     pub size: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
     pub inner_position: Option<(i32, i32)>,
+    pub parent_is_root: bool,
     pub inner_position_rel_parent: Option<(i32, i32)>,
     pub is_resizable: bool,
     pub is_decorated: bool,
@@ -395,7 +396,12 @@ pub enum Visibility {
 }
 
 impl SharedState {
-    fn new(last_monitor: X11MonitorHandle, window_attributes: &WindowAttributes) -> Mutex<Self> {
+    fn new(
+        last_monitor: X11MonitorHandle,
+        window_attributes: &WindowAttributes,
+        parent_is_root: bool,
+        initial_position: (i16, i16),
+    ) -> Mutex<Self> {
         let visibility =
             if window_attributes.visible { Visibility::YesWait } else { Visibility::No };
 
@@ -408,7 +414,9 @@ impl SharedState {
             cursor_pos: None,
             size: None,
             position: None,
-            inner_position: None,
+            parent_is_root,
+            inner_position: parent_is_root
+                .then_some((initial_position.0.into(), initial_position.1.into())),
             ime_capabilities: None,
             inner_position_rel_parent: None,
             dpi_adjusted: None,
@@ -627,8 +635,8 @@ impl UnownedWindow {
         let parent = x11_attributes.embed_window.unwrap_or(root);
 
         // finally creating the window
+        let (x, y) = position.map_or((0, 0), Into::into);
         let xwindow = {
-            let (x, y) = position.map_or((0, 0), Into::into);
             let wid = leap!(xconn.xcb_connection().generate_id());
             let result = xconn.xcb_connection().create_window(
                 depth,
@@ -671,7 +679,12 @@ impl UnownedWindow {
             cursor_grabbed_mode: Mutex::new(CursorGrabMode::None),
             cursor_visible: Mutex::new(true),
             ime_sender: Mutex::new(event_loop.ime_sender.clone()),
-            shared_state: SharedState::new(guessed_monitor, &window_attrs),
+            shared_state: SharedState::new(
+                guessed_monitor,
+                &window_attrs,
+                parent == screen.root,
+                (x, y),
+            ),
             redraw_sender: event_loop.redraw_sender.clone(),
             activation_sender: event_loop.activation_sender.clone(),
         };
@@ -1515,6 +1528,15 @@ impl UnownedWindow {
     fn update_cached_frame_extents(&self) {
         let extents = self.xconn.get_frame_extents_heuristic(self.xwindow, self.root);
         self.shared_state_lock().frame_extents = Some(extents);
+    }
+
+    pub(crate) fn reparented(&self, parent: xproto::Window) {
+        let mut state = self.shared_state_lock();
+        state.parent_is_root =
+            parent == self.xconn.xcb_connection().setup().roots[self.screen_id as usize].root;
+        state.inner_position = None;
+        state.inner_position_rel_parent = None;
+        state.frame_extents = None;
     }
 
     pub(crate) fn invalidate_cached_frame_extents(&self) {
