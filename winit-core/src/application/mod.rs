@@ -192,6 +192,8 @@ pub trait ApplicationHandler {
     }
 
     /// Emitted when the OS sends an event to a winit window.
+    ///
+    /// See [`ActiveEventLoop::event_timestamp`] for input event timing.
     fn window_event(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -202,6 +204,7 @@ pub trait ApplicationHandler {
     /// Emitted when the OS sends an event to a device.
     ///
     /// Whether device events are delivered depends on the backend in use.
+    /// See [`ActiveEventLoop::event_timestamp`] for input event timing.
     fn device_event(
         &mut self,
         event_loop: &dyn ActiveEventLoop,

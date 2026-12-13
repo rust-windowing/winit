@@ -37,7 +37,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        info!("{event:?}");
+        info!("{event:?}, timestamp: {:?}", event_loop.event_timestamp());
         match event {
             WindowEvent::CloseRequested => {
                 info!("Close was requested; stopping");

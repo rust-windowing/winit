@@ -38,6 +38,11 @@ with it, the migration guide should be added below the entry, like:
 The migration guide could reference other migration examples in the current
 changelog entry.
 
+### Added
+
+- Add `ActiveEventLoop::event_timestamp()` for input events, implemented on
+  Windows, macOS, X11, Wayland, and Android.
+
 ### Changed
 
 - Bump MSRV from `1.86` to `1.88`.

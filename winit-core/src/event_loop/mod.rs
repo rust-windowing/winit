@@ -158,6 +158,32 @@ impl HasDisplayHandle for dyn EventLoopProvider + '_ {
 impl_dyn_casting!(EventLoopProvider);
 
 pub trait ActiveEventLoop: Any + fmt::Debug {
+    /// Returns the platform timestamp for the input event currently being handled.
+    ///
+    /// Call this from [`window_event`](ApplicationHandler::window_event) or
+    /// [`device_event`](ApplicationHandler::device_event). Returns `None` outside these
+    /// callbacks and for events without a supported timestamp. Applications that need
+    /// a fallback can use `event_loop.event_timestamp().unwrap_or_else(Instant::now)`.
+    ///
+    /// This is an estimate in the application's monotonic clock domain. The timestamp
+    /// may precede delivery by several frames. Its precision depends on the platform,
+    /// and successive events can have equal or out-of-order timestamps. Clock
+    /// calibration can also put a timestamp ahead of the current time.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - **Windows:** Message posting time for queued keyboard, mouse and raw input messages
+    ///   dispatched by Winit. This has millisecond units and can be coarse.
+    /// - **Android:** Motion and key event times.
+    /// - **macOS:** AppKit event timestamps.
+    /// - **X11 and Wayland:** Server time, anchored to the arrival of the first timestamped input
+    ///   event. Wayland relative motion has its own clock. Intervals within one clock are more
+    ///   reliable than absolute latency estimates.
+    /// - **Other platforms:** Always returns `None`.
+    fn event_timestamp(&self) -> Option<Instant> {
+        None
+    }
+
     /// Creates an [`EventLoopProxy`] that can be used to dispatch user events
     /// to the main event loop, possibly from another thread.
     fn create_proxy(&self) -> EventLoopProxy;
