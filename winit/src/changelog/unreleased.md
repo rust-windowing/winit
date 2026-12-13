@@ -50,3 +50,12 @@ changelog entry.
 
 ## Unreleased
 
+### Fixed
+
+- On Windows, fix events buffered during `WindowEvent::RedrawRequested` or
+  `ApplicationHandler::about_to_wait` being stranded until an unrelated OS message wakes the
+  event loop.
+- On Windows, avoid blocking after `exit()` is called from `about_to_wait` or
+  `can_create_surfaces`.
+- On Windows, prevent stale buffered events from leaking between event loop runs.
+
