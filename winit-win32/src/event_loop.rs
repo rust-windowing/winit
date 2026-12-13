@@ -127,8 +127,12 @@ pub(crate) struct WindowData {
 
 impl WindowData {
     fn send_window_event(&self, window: HWND, event: WindowEvent) {
+        self.send_window_event_at(window, None, event);
+    }
+
+    fn send_window_event_at(&self, window: HWND, timestamp: Option<Instant>, event: WindowEvent) {
         let window_id = WindowId::from_raw(window as usize);
-        self.event_loop_runner.send_event(Event::Window { window_id, event });
+        self.event_loop_runner.send_event_at(Event::Window { window_id, event }, timestamp);
     }
 
     fn window_state_lock(&self) -> MutexGuard<'_, WindowState> {
@@ -145,8 +149,13 @@ impl ThreadMsgTargetData {
         self.event_loop_runner.send_event(Event::WakeUp);
     }
 
-    fn send_device_event(&self, device_id: DeviceId, event: DeviceEvent) {
-        self.event_loop_runner.send_event(Event::Device { device_id, event });
+    fn send_device_event(
+        &self,
+        device_id: DeviceId,
+        timestamp: Option<Instant>,
+        event: DeviceEvent,
+    ) {
+        self.event_loop_runner.send_event_at(Event::Device { device_id, event }, timestamp);
     }
 }
 
@@ -315,7 +324,11 @@ impl EventLoop {
                 };
                 if !handled {
                     TranslateMessage(&msg);
+                    // A window procedure can also be called synchronously via SendMessage.
+                    // Only associate the queued timestamp with this specific dispatch.
+                    self.runner.message.set(Some(msg));
                     DispatchMessageW(&msg);
+                    self.runner.message.set(None);
                 }
             }
 
@@ -492,6 +505,10 @@ impl ActiveEventLoop {
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.0.event_timestamp.get()
+    }
+
     fn create_proxy(&self) -> RootEventLoopProxy {
         let event_loop_proxy = EventLoopProxy { target_window: self.0.thread_msg_target };
         RootEventLoopProxy::new(Arc::new(event_loop_proxy))
@@ -1131,7 +1148,7 @@ fn normalize_pointer_pressure(pressure: u32) -> Option<Force> {
 
 /// Emit a `ModifiersChanged` event whenever modifiers have changed.
 /// Returns the current modifier state
-fn update_modifiers(window: HWND, userdata: &WindowData) {
+fn update_modifiers(window: HWND, userdata: &WindowData, timestamp: Option<Instant>) {
     use winit_core::event::WindowEvent::ModifiersChanged;
 
     let modifiers = {
@@ -1146,14 +1163,14 @@ fn update_modifiers(window: HWND, userdata: &WindowData) {
         // Drop lock
         drop(window_state);
 
-        userdata.send_window_event(window, ModifiersChanged(modifiers.into()));
+        userdata.send_window_event_at(window, timestamp, ModifiersChanged(modifiers.into()));
     }
 }
 
 unsafe fn gain_active_focus(window: HWND, userdata: &WindowData) {
     use winit_core::event::WindowEvent::Focused;
 
-    update_modifiers(window, userdata);
+    update_modifiers(window, userdata, None);
 
     userdata.send_window_event(window, Focused(true));
 }
@@ -1311,6 +1328,26 @@ pub(super) unsafe extern "system" fn public_window_callback(
     result
 }
 
+impl EventLoopRunner {
+    fn take_message_time(
+        &self,
+        window: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<Instant> {
+        let queued = self.message.get()?;
+        if (queued.hwnd, queued.message, queued.wParam, queued.lParam)
+            != (window, msg, wparam, lparam)
+        {
+            return None;
+        }
+
+        self.message.set(None);
+        self.clock.timestamp(queued.time, Instant::now())
+    }
+}
+
 unsafe fn public_window_callback_inner(
     window: HWND,
     msg: u32,
@@ -1320,10 +1357,14 @@ unsafe fn public_window_callback_inner(
 ) -> LRESULT {
     let mut result = ProcResult::DefWindowProc(wparam);
 
+    let timestamp = userdata.event_loop_runner.take_message_time(window, msg, wparam, lparam);
+
+    let send_input = |event| userdata.send_window_event_at(window, timestamp, event);
+
     // Send new modifiers before sending key events.
     let mods_changed_callback = || match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
             result = ProcResult::Value(0);
         },
         _ => (),
@@ -1335,10 +1376,16 @@ unsafe fn public_window_callback_inner(
 
     let keyboard_callback = || {
         use winit_core::event::WindowEvent::KeyboardInput;
-        let events =
-            userdata.key_event_builder.process_message(window, msg, wparam, lparam, &mut result);
+        let events = userdata.key_event_builder.process_message(
+            window,
+            msg,
+            wparam,
+            lparam,
+            timestamp,
+            &mut result,
+        );
         for event in events {
-            userdata.send_window_event(window, KeyboardInput {
+            userdata.send_window_event_at(window, event.timestamp, KeyboardInput {
                 device_id: None,
                 event: event.event,
                 is_synthetic: event.is_synthetic,
@@ -1848,7 +1895,7 @@ unsafe fn public_window_callback_inner(
                             .ok();
 
                         drop(w);
-                        userdata.send_window_event(window, PointerEntered {
+                        send_input(PointerEntered {
                             device_id: None,
                             primary: true,
                             position,
@@ -1871,7 +1918,7 @@ unsafe fn public_window_callback_inner(
                             .ok();
 
                         drop(w);
-                        userdata.send_window_event(window, PointerLeft {
+                        send_input(PointerLeft {
                             device_id: None,
                             primary: true,
                             position: Some(position),
@@ -1890,9 +1937,9 @@ unsafe fn public_window_callback_inner(
             }
 
             if cursor_moved {
-                update_modifiers(window, userdata);
+                update_modifiers(window, userdata, timestamp);
 
-                userdata.send_window_event(window, PointerMoved {
+                send_input(PointerMoved {
                     device_id: None,
                     primary: true,
                     position,
@@ -1912,12 +1959,7 @@ unsafe fn public_window_callback_inner(
                 w.mouse.set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false)).ok();
             }
 
-            userdata.send_window_event(window, PointerLeft {
-                device_id: None,
-                primary: true,
-                position: None,
-                kind: Mouse,
-            });
+            send_input(PointerLeft { device_id: None, primary: true, position: None, kind: Mouse });
 
             result = ProcResult::Value(0);
         },
@@ -1928,7 +1970,7 @@ unsafe fn public_window_callback_inner(
             let value = (wparam >> 16) as i16;
             let value = value as f32 / WHEEL_DELTA as f32;
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let scroll_lines_multiplier = if userdata.window_state_lock().use_system_wheel_speed {
                 let mut scroll_lines = DEFAULT_SCROLL_LINES_PER_WHEEL_DELTA;
@@ -1949,7 +1991,7 @@ unsafe fn public_window_callback_inner(
                 1
             };
 
-            userdata.send_window_event(window, WindowEvent::MouseWheel {
+            send_input(WindowEvent::MouseWheel {
                 device_id: None,
                 delta: LineDelta(0.0, value * scroll_lines_multiplier as f32),
                 phase: TouchPhase::Moved,
@@ -1965,7 +2007,7 @@ unsafe fn public_window_callback_inner(
             let value = (wparam >> 16) as i16;
             let value = inverted_wheel_delta(value); // NOTE: inverted! See https://github.com/rust-windowing/winit/pull/2105/
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let scroll_characters_multiplier =
                 if userdata.window_state_lock().use_system_wheel_speed {
@@ -1983,7 +2025,7 @@ unsafe fn public_window_callback_inner(
                     1
                 };
 
-            userdata.send_window_event(window, WindowEvent::MouseWheel {
+            send_input(WindowEvent::MouseWheel {
                 device_id: None,
                 delta: LineDelta(value * scroll_characters_multiplier as f32, 0.0),
                 phase: TouchPhase::Moved,
@@ -2014,13 +2056,13 @@ unsafe fn public_window_callback_inner(
 
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let x = util::get_x_lparam(lparam as u32) as i32;
             let y = util::get_y_lparam(lparam as u32) as i32;
             let position = PhysicalPosition::new(x as f64, y as f64);
 
-            userdata.send_window_event(window, PointerButton {
+            send_input(PointerButton {
                 device_id: None,
                 primary: true,
                 state: Pressed,
@@ -2044,13 +2086,13 @@ unsafe fn public_window_callback_inner(
 
             unsafe { release_mouse(userdata.window_state_lock()) };
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let x = util::get_x_lparam(lparam as u32) as i32;
             let y = util::get_y_lparam(lparam as u32) as i32;
             let position = PhysicalPosition::new(x as f64, y as f64);
 
-            userdata.send_window_event(window, PointerButton {
+            send_input(PointerButton {
                 device_id: None,
                 primary: true,
                 state: Released,
@@ -2075,7 +2117,7 @@ unsafe fn public_window_callback_inner(
 
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let x = util::get_x_lparam(lparam as u32) as i32;
             let y = util::get_y_lparam(lparam as u32) as i32;
@@ -2084,7 +2126,7 @@ unsafe fn public_window_callback_inner(
             // 1 is defined as back, 2 as forward; other codes are unexpected.
             let b = xbutton as u8 + MouseButton::Back as u8 - 1;
 
-            userdata.send_window_event(window, PointerButton {
+            send_input(PointerButton {
                 device_id: None,
                 primary: true,
                 state: Pressed,
@@ -2105,7 +2147,7 @@ unsafe fn public_window_callback_inner(
 
             unsafe { release_mouse(userdata.window_state_lock()) };
 
-            update_modifiers(window, userdata);
+            update_modifiers(window, userdata, timestamp);
 
             let x = util::get_x_lparam(lparam as u32) as i32;
             let y = util::get_y_lparam(lparam as u32) as i32;
@@ -2114,7 +2156,7 @@ unsafe fn public_window_callback_inner(
             // 1 is defined as back, 2 as forward; other codes are unexpected.
             let b = xbutton as u8 + MouseButton::Back as u8 - 1;
 
-            userdata.send_window_event(window, PointerButton {
+            send_input(PointerButton {
                 device_id: None,
                 primary: true,
                 state: Released,
@@ -2694,7 +2736,9 @@ unsafe extern "system" fn thread_event_target_callback(
         },
         WM_INPUT => {
             if let Some(data) = raw_input::get_raw_input_data(lparam as _) {
-                unsafe { handle_raw_input(&userdata, data) };
+                let timestamp =
+                    userdata.event_loop_runner.take_message_time(window, msg, wparam, lparam);
+                unsafe { handle_raw_input(&userdata, data, timestamp) };
             }
 
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
@@ -2730,7 +2774,11 @@ unsafe extern "system" fn thread_event_target_callback(
     result
 }
 
-unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
+unsafe fn handle_raw_input(
+    userdata: &ThreadMsgTargetData,
+    data: RAWINPUT,
+    timestamp: Option<Instant>,
+) {
     use winit_core::event::DeviceEvent::{Button, Key, MouseWheel, PointerMotion};
     use winit_core::event::ElementState::{Pressed, Released};
     use winit_core::event::MouseScrollDelta::LineDelta;
@@ -2745,7 +2793,7 @@ unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
             let y = mouse.lLastY as f64;
 
             if x != 0.0 || y != 0.0 {
-                userdata.send_device_event(device_id, PointerMotion { delta: (x, y) });
+                userdata.send_device_event(device_id, timestamp, PointerMotion { delta: (x, y) });
             }
         }
 
@@ -2753,18 +2801,23 @@ unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
         if util::has_flag(button_flags as u32, RI_MOUSE_WHEEL) {
             let button_data = unsafe { mouse.Anonymous.Anonymous.usButtonData } as i16;
             let delta = button_data as f32 / WHEEL_DELTA as f32;
-            userdata.send_device_event(device_id, MouseWheel { delta: LineDelta(0.0, delta) });
+            userdata.send_device_event(device_id, timestamp, MouseWheel {
+                delta: LineDelta(0.0, delta),
+            });
         }
         if util::has_flag(button_flags as u32, RI_MOUSE_HWHEEL) {
             let button_data = unsafe { mouse.Anonymous.Anonymous.usButtonData } as i16;
             let delta = inverted_wheel_delta(button_data);
-            userdata.send_device_event(device_id, MouseWheel { delta: LineDelta(delta, 0.0) });
+            userdata.send_device_event(device_id, timestamp, MouseWheel {
+                delta: LineDelta(delta, 0.0),
+            });
         }
 
         let button_state = raw_input::get_raw_mouse_button_state(button_flags as u32);
         for (button, state) in button_state.iter().enumerate() {
             if let Some(state) = *state {
-                userdata.send_device_event(device_id, Button { button: button as _, state });
+                userdata
+                    .send_device_event(device_id, timestamp, Button { button: button as _, state });
             }
         }
     } else if data.header.dwType == RIM_TYPEKEYBOARD {
@@ -2780,7 +2833,11 @@ unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
         if let Some(physical_key) = raw_input::get_keyboard_physical_key(keyboard) {
             let state = if pressed { Pressed } else { Released };
 
-            userdata.send_device_event(device_id, Key(RawKeyEvent { physical_key, state }));
+            userdata.send_device_event(
+                device_id,
+                timestamp,
+                Key(RawKeyEvent { physical_key, state }),
+            );
         }
     }
 }

@@ -11,8 +11,10 @@ use windows_sys::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, HWND};
 use windows_sys::Win32::System::Ole::{
     DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, MSG};
+use winit_common::timestamp::MillisClock;
 use winit_core::application::ApplicationHandler;
 use winit_core::data_transfer::DataTransferId;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, SurfaceSizeWriter, WindowEvent};
@@ -60,7 +62,10 @@ pub(crate) struct EventLoopRunner {
     runner_state: Cell<RunnerState>,
     last_events_cleared: Cell<Instant>,
     event_handler: Rc<EventHandler>,
-    event_buffer: RefCell<VecDeque<Event>>,
+    event_buffer: RefCell<VecDeque<(Event, Option<Instant>)>>,
+    pub(super) event_timestamp: Cell<Option<Instant>>,
+    pub(super) message: Cell<Option<MSG>>,
+    pub(super) clock: MillisClock,
 
     /// The in-progress drag-and-drop and clipboard transfers.
     data_transfer: DataTransferState,
@@ -137,6 +142,10 @@ impl EventLoopRunner {
             last_events_cleared: Cell::new(Instant::now()),
             event_handler: Rc::new(Cell::new(None)),
             event_buffer: RefCell::new(VecDeque::new()),
+            event_timestamp: Cell::new(None),
+            message: Cell::new(None),
+            // SAFETY: GetTickCount takes no arguments and has no preconditions.
+            clock: MillisClock::new(unsafe { GetTickCount() }, Instant::now()),
             data_transfer: DataTransferState::default(),
             windows: RefCell::new(Vec::new()),
             source_drag: Cell::new(None),
@@ -285,6 +294,9 @@ impl EventLoopRunner {
             last_events_cleared: _,
             event_handler,
             event_buffer: _,
+            event_timestamp: _,
+            message: _,
+            clock: _,
             data_transfer,
             windows: _,
             source_drag,
@@ -391,8 +403,12 @@ impl EventLoopRunner {
     }
 
     pub(crate) fn send_event(self: &Rc<Self>, event: Event) {
+        self.send_event_at(event, None);
+    }
+
+    pub(super) fn send_event_at(self: &Rc<Self>, event: Event, timestamp: Option<Instant>) {
         if let Event::Window { event: WindowEvent::RedrawRequested, .. } = event {
-            self.call_event_handler(|app, event_loop| event.dispatch_event(app, event_loop));
+            self.dispatch(event, timestamp);
             // As a rule, to ensure that `pump_events` can't block an external event loop
             // for too long, we always guarantee that `pump_events` will return control to
             // the external loop asap after a `RedrawRequested` event is dispatched.
@@ -400,11 +416,17 @@ impl EventLoopRunner {
         } else if self.should_buffer() {
             // If the runner is already borrowed, we're in the middle of an event loop invocation.
             // Add the event to a buffer to be processed later.
-            self.event_buffer.borrow_mut().push_back(event.buffer_scale_factor())
+            self.event_buffer.borrow_mut().push_back((event.buffer_scale_factor(), timestamp))
         } else {
-            self.call_event_handler(|app, event_loop| event.dispatch_event(app, event_loop));
+            self.dispatch(event, timestamp);
             self.dispatch_buffered_events();
         }
+    }
+
+    fn dispatch(self: &Rc<Self>, event: Event, timestamp: Option<Instant>) {
+        self.event_timestamp.set(timestamp);
+        self.call_event_handler(|app, event_loop| event.dispatch_event(app, event_loop));
+        self.event_timestamp.set(None);
     }
 
     pub(crate) fn loop_destroyed(self: &Rc<Self>) {
@@ -435,9 +457,7 @@ impl EventLoopRunner {
             // `process_event` will fail.
             let buffered_event_opt = self.event_buffer.borrow_mut().pop_front();
             match buffered_event_opt {
-                Some(e) => {
-                    self.call_event_handler(|app, event_loop| e.dispatch_event(app, event_loop))
-                },
+                Some((event, timestamp)) => self.dispatch(event, timestamp),
                 None => break,
             }
         }
@@ -603,5 +623,73 @@ impl Event {
             },
             Self::WakeUp => app.proxy_wake_up(event_loop),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr;
+
+    use super::*;
+
+    #[test]
+    fn only_the_dispatched_message_has_a_timestamp() {
+        let runner = EventLoopRunner::new(0, ptr::null_mut());
+        // SAFETY: GetTickCount has no preconditions.
+        let time = unsafe { GetTickCount() };
+        let msg = MSG { message: 42, time, ..MSG::default() };
+        runner.message.set(Some(msg));
+        assert_eq!(runner.take_message_time(msg.hwnd, 41, 0, 0), None);
+        assert!(runner.take_message_time(msg.hwnd, 42, 0, 0).is_some());
+        assert_eq!(runner.take_message_time(msg.hwnd, 42, 0, 0), None);
+    }
+
+    #[test]
+    fn buffered_events_retain_their_own_timestamps() {
+        #[derive(Default)]
+        struct App(Vec<Option<Instant>>);
+
+        impl ApplicationHandler for App {
+            fn can_create_surfaces(&mut self, _: &dyn RootActiveEventLoop) {}
+
+            fn window_event(
+                &mut self,
+                event_loop: &dyn RootActiveEventLoop,
+                _: WindowId,
+                _: WindowEvent,
+            ) {
+                self.0.push(event_loop.event_timestamp());
+            }
+
+            fn device_event(
+                &mut self,
+                event_loop: &dyn RootActiveEventLoop,
+                _: Option<DeviceId>,
+                _: DeviceEvent,
+            ) {
+                self.0.push(event_loop.event_timestamp());
+            }
+        }
+
+        let runner = Rc::new(EventLoopRunner::new(0, ptr::null_mut()));
+        let timestamp = Instant::now();
+        let window =
+            Event::Window { window_id: WindowId::from_raw(1), event: WindowEvent::Focused(true) };
+        let device = Event::Device {
+            device_id: DeviceId::from_raw(1),
+            event: DeviceEvent::PointerMotion { delta: (1., 2.) },
+        };
+        runner.send_event_at(device, Some(timestamp));
+        runner.send_event(window.clone());
+        let mut app = App::default();
+        {
+            // SAFETY: The guard is dropped before app goes out of scope.
+            let _guard = unsafe { runner.set_app(&mut app) };
+            runner.dispatch_buffered_events();
+            runner.send_event_at(window, Some(timestamp));
+            assert_eq!(ActiveEventLoop::from_ref(&runner).event_timestamp(), None);
+        }
+        assert!(runner.take_panic_error().is_ok());
+        assert_eq!(app.0, [Some(timestamp), None, Some(timestamp)]);
     }
 }

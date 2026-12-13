@@ -5,6 +5,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 use smol_str::SmolStr;
 use tracing::{trace, warn};
@@ -36,6 +37,7 @@ use crate::util::{loword, primarylangid};
 pub type ExScancode = u16;
 
 pub struct MessageAsKeyEvent {
+    pub timestamp: Option<Instant>,
     pub event: KeyEvent,
     pub is_synthetic: bool,
 }
@@ -79,6 +81,7 @@ impl KeyEventBuilder {
         msg_kind: u32,
         wparam: WPARAM,
         lparam: LPARAM,
+        timestamp: Option<Instant>,
         result: &mut ProcResult,
     ) -> Vec<MessageAsKeyEvent> {
         enum MatchResult {
@@ -117,6 +120,7 @@ impl KeyEventBuilder {
                         wparam,
                         lparam,
                         ElementState::Pressed,
+                        timestamp,
                         &mut layouts,
                     ));
                     let mut event_info = self.event_info.lock().unwrap();
@@ -143,11 +147,9 @@ impl KeyEventBuilder {
                         }
                     }
                     if let Some(event_info) = finished_event_info {
-                        let ev = event_info.finalize();
-                        return MatchResult::MessagesToDispatch(self.pending.complete_pending(
-                            pending_token,
-                            MessageAsKeyEvent { event: ev, is_synthetic: false },
-                        ));
+                        return MatchResult::MessagesToDispatch(
+                            self.pending.complete_pending(pending_token, event_info.into_message()),
+                        );
                     }
                     MatchResult::TokenToRemove(pending_token)
                 },
@@ -157,11 +159,9 @@ impl KeyEventBuilder {
                     // At this point, we know that there isn't going to be any more events related
                     // to this key press
                     let event_info = self.event_info.lock().unwrap().take().unwrap();
-                    let ev = event_info.finalize();
-                    MatchResult::MessagesToDispatch(self.pending.complete_pending(
-                        pending_token,
-                        MessageAsKeyEvent { event: ev, is_synthetic: false },
-                    ))
+                    MatchResult::MessagesToDispatch(
+                        self.pending.complete_pending(pending_token, event_info.into_message()),
+                    )
                 },
                 WM_CHAR | WM_SYSCHAR => {
                     let mut event_info = self.event_info.lock().unwrap();
@@ -249,11 +249,9 @@ impl KeyEventBuilder {
                             let key = layout.get_key(mod_no_ctrl, num_lock_on, vkey, physical_key);
                             event_info.text = PartialText::Text(key.to_text().map(SmolStr::new));
                         }
-                        let ev = event_info.finalize();
-                        MatchResult::MessagesToDispatch(self.pending.complete_pending(
-                            pending_token,
-                            MessageAsKeyEvent { event: ev, is_synthetic: false },
-                        ))
+                        MatchResult::MessagesToDispatch(
+                            self.pending.complete_pending(pending_token, event_info.into_message()),
+                        )
                     }
                 },
                 WM_KEYUP | WM_SYSKEYUP => {
@@ -265,6 +263,7 @@ impl KeyEventBuilder {
                         wparam,
                         lparam,
                         ElementState::Released,
+                        timestamp,
                         &mut layouts,
                     );
                     // We MUST release the layout lock before calling `next_kbd_msg`, otherwise it
@@ -286,11 +285,9 @@ impl KeyEventBuilder {
                         }
                     }
                     if let Some(event_info) = valid_event_info {
-                        let event = event_info.finalize();
-                        return MatchResult::MessagesToDispatch(self.pending.complete_pending(
-                            pending_token,
-                            MessageAsKeyEvent { event, is_synthetic: false },
-                        ));
+                        return MatchResult::MessagesToDispatch(
+                            self.pending.complete_pending(pending_token, event_info.into_message()),
+                        );
                     }
                     MatchResult::TokenToRemove(pending_token)
                 },
@@ -437,6 +434,7 @@ impl KeyEventBuilder {
             None
         };
         let event_info = PartialKeyEventInfo {
+            timestamp: None,
             vkey: vk,
             logical_key: PartialLogicalKey::This(logical_key.clone()),
             key_without_modifiers,
@@ -451,7 +449,7 @@ impl KeyEventBuilder {
         let mut event = event_info.finalize();
         event.logical_key = logical_key;
         event.text_with_all_modifiers = text;
-        Some(MessageAsKeyEvent { event, is_synthetic: true })
+        Some(MessageAsKeyEvent { event, is_synthetic: true, timestamp: None })
     }
 }
 
@@ -473,6 +471,8 @@ enum PartialLogicalKey {
 }
 
 struct PartialKeyEventInfo {
+    // Retain the key message's time even when a later WM_CHAR completes the event.
+    timestamp: Option<Instant>,
     vkey: VIRTUAL_KEY,
     key_state: ElementState,
     is_repeat: bool,
@@ -494,6 +494,7 @@ impl PartialKeyEventInfo {
         wparam: WPARAM,
         lparam: LPARAM,
         state: ElementState,
+        timestamp: Option<Instant>,
         layouts: &mut MutexGuard<'_, LayoutCache>,
     ) -> Self {
         const NO_MODS: WindowsModifiers = WindowsModifiers::empty();
@@ -571,6 +572,7 @@ impl PartialKeyEventInfo {
         };
 
         PartialKeyEventInfo {
+            timestamp,
             vkey,
             key_state: state,
             logical_key,
@@ -581,6 +583,10 @@ impl PartialKeyEventInfo {
             utf16parts: Vec::with_capacity(8),
             text: PartialText::System(Vec::new()),
         }
+    }
+
+    fn into_message(self) -> MessageAsKeyEvent {
+        MessageAsKeyEvent { timestamp: self.timestamp, event: self.finalize(), is_synthetic: false }
     }
 
     fn finalize(self) -> KeyEvent {
