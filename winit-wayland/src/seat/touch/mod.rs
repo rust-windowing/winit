@@ -20,7 +20,7 @@ impl TouchHandler for WinitState {
         _: &QueueHandle<Self>,
         touch: &WlTouch,
         serial: u32,
-        _: u32,
+        time: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
@@ -56,7 +56,7 @@ impl TouchHandler for WinitState {
         let position = location.to_physical(scale_factor);
         let finger_id = FingerId::from_raw(id as usize);
 
-        self.events_sink.push_window_event(
+        self.events_sink.push_window_event_at(
             WindowEvent::PointerEntered {
                 device_id: None,
                 primary,
@@ -64,8 +64,9 @@ impl TouchHandler for WinitState {
                 kind: PointerKind::Touch(finger_id),
             },
             window_id,
+            Some(time),
         );
-        self.events_sink.push_window_event(
+        self.events_sink.push_window_event_at(
             WindowEvent::PointerButton {
                 device_id: None,
                 primary,
@@ -75,6 +76,7 @@ impl TouchHandler for WinitState {
                 is_macos_activation_click: false,
             },
             window_id,
+            Some(time),
         );
     }
 
@@ -84,7 +86,7 @@ impl TouchHandler for WinitState {
         _: &QueueHandle<Self>,
         touch: &WlTouch,
         _: u32,
-        _: u32,
+        time: u32,
         id: i32,
     ) {
         let seat_state = match self.seats.get_mut(&touch.seat().id()) {
@@ -126,7 +128,7 @@ impl TouchHandler for WinitState {
         let position = touch_point.location.to_physical(scale_factor);
         let finger_id = FingerId::from_raw(id as usize);
 
-        self.events_sink.push_window_event(
+        self.events_sink.push_window_event_at(
             WindowEvent::PointerButton {
                 device_id: None,
                 primary,
@@ -136,8 +138,9 @@ impl TouchHandler for WinitState {
                 is_macos_activation_click: false,
             },
             window_id,
+            Some(time),
         );
-        self.events_sink.push_window_event(
+        self.events_sink.push_window_event_at(
             WindowEvent::PointerLeft {
                 device_id: None,
                 primary,
@@ -145,6 +148,7 @@ impl TouchHandler for WinitState {
                 kind: PointerKind::Touch(finger_id),
             },
             window_id,
+            Some(time),
         );
     }
 
@@ -153,7 +157,7 @@ impl TouchHandler for WinitState {
         _: &Connection,
         _: &QueueHandle<Self>,
         touch: &WlTouch,
-        _: u32,
+        time: u32,
         id: i32,
         position: (f64, f64),
     ) {
@@ -181,7 +185,7 @@ impl TouchHandler for WinitState {
 
         touch_point.location = LogicalPosition::<f64>::from(position);
 
-        self.events_sink.push_window_event(
+        self.events_sink.push_window_event_at(
             WindowEvent::PointerMoved {
                 device_id: None,
                 primary,
@@ -192,6 +196,7 @@ impl TouchHandler for WinitState {
                 },
             },
             window_id,
+            Some(time),
         );
     }
 

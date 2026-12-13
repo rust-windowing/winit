@@ -61,15 +61,20 @@ impl Dispatch<ZwpRelativePointerV1, GlobalData, WinitState> for RelativePointerS
         _conn: &Connection,
         _qhandle: &QueueHandle<WinitState>,
     ) {
-        let (dx_unaccel, dy_unaccel) = match event {
-            zwp_relative_pointer_v1::Event::RelativeMotion { dx_unaccel, dy_unaccel, .. } => {
-                (dx_unaccel, dy_unaccel)
-            },
+        let (dx_unaccel, dy_unaccel, micros) = match event {
+            zwp_relative_pointer_v1::Event::RelativeMotion {
+                dx_unaccel,
+                dy_unaccel,
+                utime_hi,
+                utime_lo,
+                ..
+            } => (dx_unaccel, dy_unaccel, (u64::from(utime_hi) << 32) | u64::from(utime_lo)),
             _ => return,
         };
-        state
-            .events_sink
-            .push_device_event(DeviceEvent::PointerMotion { delta: (dx_unaccel, dy_unaccel) });
+        state.events_sink.push_device_event(
+            DeviceEvent::PointerMotion { delta: (dx_unaccel, dy_unaccel) },
+            micros,
+        );
     }
 }
 

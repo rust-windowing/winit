@@ -158,6 +158,7 @@ impl EventLoop {
             event_loop_proxy: EventLoopProxy::new(ping).into(),
             queue_handle,
             control_flow: Cell::new(ControlFlow::default()),
+            event_timestamp: Cell::new(None),
             exit: Cell::new(None),
             state: RefCell::new(winit_state),
         };
@@ -247,6 +248,25 @@ impl EventLoop {
         };
 
         self.single_iteration(app, cause);
+    }
+
+    fn dispatch_events(&mut self, app: &mut dyn ApplicationHandler, buffer_sink: &mut EventSink) {
+        for (event, timestamp) in buffer_sink.drain() {
+            self.active_event_loop.event_timestamp.set(timestamp);
+            match event {
+                Event::WindowEvent { window_id, event } => {
+                    // Never send events for a window the event loop no longer manages: it
+                    // already got `Destroyed`, or its creation failed.
+                    if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
+                        app.window_event(&self.active_event_loop, window_id, event)
+                    }
+                },
+                Event::DeviceEvent { event } => {
+                    app.device_event(&self.active_event_loop, None, event)
+                },
+            }
+            self.active_event_loop.event_timestamp.set(None);
+        }
     }
 
     fn single_iteration(&mut self, app: &mut dyn ApplicationHandler, cause: StartCause) {
@@ -363,39 +383,13 @@ impl EventLoop {
         self.with_state(|state| {
             buffer_sink.append(&mut state.window_events_sink.lock().unwrap());
         });
-        for event in buffer_sink.drain() {
-            match event {
-                Event::WindowEvent { window_id, event } => {
-                    // Never send events for a window the event loop no longer manages: it
-                    // already got `Destroyed`, or its creation failed.
-                    if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
-                        app.window_event(&self.active_event_loop, window_id, event)
-                    }
-                },
-                Event::DeviceEvent { event } => {
-                    app.device_event(&self.active_event_loop, None, event)
-                },
-            }
-        }
+        self.dispatch_events(app, &mut buffer_sink);
 
         // Handle non-synthetic events.
         self.with_state(|state| {
             buffer_sink.append(&mut state.events_sink);
         });
-        for event in buffer_sink.drain() {
-            match event {
-                Event::WindowEvent { window_id, event } => {
-                    // Never send events for a window the event loop no longer manages: it
-                    // already got `Destroyed`, or its creation failed.
-                    if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
-                        app.window_event(&self.active_event_loop, window_id, event)
-                    }
-                },
-                Event::DeviceEvent { event } => {
-                    app.device_event(&self.active_event_loop, None, event)
-                },
-            }
-        }
+        self.dispatch_events(app, &mut buffer_sink);
 
         // Data transfer per iteration bookkeeping
         self.with_state(|state| state.data_transfer_state.settle_drops());
@@ -699,6 +693,7 @@ pub struct ActiveEventLoop {
 
     /// The application's latest control_flow state
     pub(crate) control_flow: Cell<ControlFlow>,
+    event_timestamp: Cell<Option<Instant>>,
 
     /// The application's exit state.
     pub(crate) exit: Cell<Option<i32>>,
@@ -715,6 +710,10 @@ pub struct ActiveEventLoop {
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.event_timestamp.get()
+    }
+
     fn create_proxy(&self) -> CoreEventLoopProxy {
         self.event_loop_proxy.clone()
     }
