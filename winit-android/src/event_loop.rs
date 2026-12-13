@@ -155,6 +155,7 @@ impl EventLoop {
             window_target: ActiveEventLoop {
                 app: android_app.clone(),
                 control_flow: Cell::new(ControlFlow::default()),
+                event_timestamp: None,
                 exit: Cell::new(false),
                 redraw_requester: RedrawRequester::new(&redraw_flag, android_app.create_waker()),
                 event_loop_proxy,
@@ -274,8 +275,16 @@ impl EventLoop {
         // Process input events
         match android_app.input_events_iter() {
             Ok(mut input_iter) => loop {
-                let read_event =
-                    input_iter.next(|event| self.handle_input_event(&android_app, event, app));
+                let read_event = input_iter.next(|event| {
+                    self.window_target.event_timestamp = match event {
+                        InputEvent::MotionEvent(motion) => input_timestamp(motion.event_time()),
+                        InputEvent::KeyEvent(key) => input_timestamp(key.event_time()),
+                        _ => None,
+                    };
+                    let status = self.handle_input_event(&android_app, event, app);
+                    self.window_target.event_timestamp = None;
+                    status
+                });
 
                 if !read_event {
                     break;
@@ -742,6 +751,7 @@ impl EventLoopProxyProvider for EventLoopProxy {
 pub struct ActiveEventLoop {
     pub(crate) app: AndroidApp,
     control_flow: Cell<ControlFlow>,
+    event_timestamp: Option<Instant>,
     exit: Cell<bool>,
     redraw_requester: RedrawRequester,
     event_loop_proxy: Arc<EventLoopProxy>,
@@ -753,7 +763,21 @@ impl ActiveEventLoop {
     }
 }
 
+// Both activity implementations report nanoseconds on Android's uptime clock.
+// Sample the two clocks together since Instant's epoch is opaque.
+fn input_timestamp(nanos: i64) -> Option<Instant> {
+    use rustix::time::{ClockId, clock_gettime};
+
+    let uptime = Duration::try_from(clock_gettime(ClockId::Monotonic)).ok()?;
+    let age = uptime.checked_sub(Duration::from_nanos(nanos.try_into().ok()?))?;
+    Instant::now().checked_sub(age)
+}
+
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.event_timestamp
+    }
+
     fn create_proxy(&self) -> CoreEventLoopProxy {
         CoreEventLoopProxy::new(self.event_loop_proxy.clone())
     }
