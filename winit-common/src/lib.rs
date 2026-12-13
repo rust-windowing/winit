@@ -11,5 +11,6 @@ pub mod foundation;
 #[cfg(feature = "positioner")]
 pub mod positioner;
 pub mod text;
+pub mod timestamp;
 #[cfg(feature = "xkb")]
 pub mod xkb;
