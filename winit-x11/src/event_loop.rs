@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -16,6 +16,7 @@ use calloop::ping::Ping;
 use calloop::{EventLoop as Loop, Readiness};
 use libc::{LC_CTYPE, setlocale};
 use tracing::warn;
+use winit_common::timestamp::MillisClock;
 use winit_common::xkb::Context;
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
@@ -185,6 +186,8 @@ pub struct ActiveEventLoop {
     pub(crate) net_wm_sync_request: xproto::Atom,
     pub(crate) ime_sender: ImeSender,
     control_flow: Cell<ControlFlow>,
+    input_clock: OnceCell<MillisClock>,
+    pub(crate) event_timestamp: Cell<Option<Instant>>,
     exit: Cell<Option<i32>>,
     pub(crate) root: xproto::Window,
     pub(crate) ime: Option<RefCell<Ime>>,
@@ -378,6 +381,8 @@ impl EventLoop {
             data_transfer_state,
             root,
             control_flow: Cell::new(ControlFlow::default()),
+            input_clock: OnceCell::new(),
+            event_timestamp: Cell::new(None),
             exit: Cell::new(None),
             windows: Default::default(),
             ime_sender,
@@ -760,6 +765,13 @@ impl AsRawFd for EventLoop {
 }
 
 impl ActiveEventLoop {
+    pub(crate) fn set_input_time(&self, time: u32) {
+        self.xconn.set_timestamp(time);
+        let now = Instant::now();
+        let clock = self.input_clock.get_or_init(|| MillisClock::new(time, now));
+        self.event_timestamp.set(clock.timestamp(time, now));
+    }
+
     /// Returns the `XConnection` of this events loop.
     #[inline]
     pub(crate) fn x_connection(&self) -> &Arc<XConnection> {
@@ -844,6 +856,10 @@ impl ActiveEventLoop {
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.event_timestamp.get()
+    }
+
     fn create_proxy(&self) -> CoreEventLoopProxy {
         self.event_loop_proxy.clone()
     }
