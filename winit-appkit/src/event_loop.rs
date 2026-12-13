@@ -56,6 +56,7 @@ use crate::window::Window;
 #[derive(Debug)]
 pub struct ActiveEventLoop {
     pub(super) app_state: Rc<AppState>,
+    pub(super) event_timestamp: Option<Instant>,
     pub(super) mtm: MainThreadMarker,
 }
 
@@ -87,6 +88,10 @@ impl ActiveEventLoop {
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.event_timestamp
+    }
+
     fn create_proxy(&self) -> CoreEventLoopProxy {
         CoreEventLoopProxy::new(self.app_state.event_loop_proxy().clone())
     }
@@ -512,7 +517,7 @@ impl EventLoop {
         Ok(EventLoop {
             app,
             app_state: app_state.clone(),
-            window_target: ActiveEventLoop { app_state, mtm },
+            window_target: ActiveEventLoop { app_state, mtm, event_timestamp: None },
             _did_finish_launching_observer,
             _will_terminate_observer,
             _tracing_observers,

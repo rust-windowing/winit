@@ -3,13 +3,13 @@ use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dispatch2::MainThreadBound;
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
-use objc2_foundation::NSNotification;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSRunningApplication};
+use objc2_foundation::{NSNotification, NSProcessInfo};
 use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use winit_common::event_handler::EventHandler;
 use winit_core::application::ApplicationHandler;
@@ -33,6 +33,7 @@ pub(super) struct AppState {
     run_loop: MainRunLoop,
     event_loop_proxy: Arc<EventLoopProxy>,
     event_handler: EventHandler,
+    input_clock: (f64, Instant),
     stop_on_launch: Cell<bool>,
     stop_before_wait: Cell<bool>,
     stop_after_wait: Cell<bool>,
@@ -78,6 +79,7 @@ impl AppState {
             run_loop: MainRunLoop::get(mtm),
             event_loop_proxy,
             event_handler: EventHandler::new(),
+            input_clock: (NSProcessInfo::processInfo().systemUptime(), Instant::now()),
             stop_on_launch: Cell::new(false),
             stop_before_wait: Cell::new(false),
             stop_after_wait: Cell::new(false),
@@ -292,10 +294,28 @@ impl AppState {
         self.run_loop.wake_up();
     }
 
+    pub fn queue_input(
+        self: &Rc<Self>,
+        event: &NSEvent,
+        callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop) + 'static,
+    ) {
+        // NSEvent timestamps use system uptime. Capture the timestamp before queueing,
+        // including for events already pending when the event loop was created.
+        let (uptime, instant) = self.input_clock;
+        let offset = event.timestamp() - uptime;
+        let timestamp = Duration::try_from_secs_f64(offset.abs()).ok().and_then(|delta| {
+            if offset < 0.0 { instant.checked_sub(delta) } else { instant.checked_add(delta) }
+        });
+        self.maybe_queue_with_handler(move |app, event_loop| {
+            event_loop.event_timestamp = timestamp;
+            callback(app, event_loop);
+        });
+    }
+
     #[track_caller]
     pub fn maybe_queue_with_handler(
         self: &Rc<Self>,
-        callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop) + 'static,
+        callback: impl FnOnce(&mut dyn ApplicationHandler, &mut ActiveEventLoop) + 'static,
     ) {
         // Most programmer actions in AppKit (e.g. change window fullscreen, set focused, etc.)
         // result in an event being queued, and applied at a later point.
@@ -317,10 +337,11 @@ impl AppState {
     #[track_caller]
     fn with_handler(
         self: &Rc<Self>,
-        callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop),
+        callback: impl FnOnce(&mut dyn ApplicationHandler, &mut ActiveEventLoop),
     ) {
-        let event_loop = ActiveEventLoop { app_state: Rc::clone(self), mtm: self.mtm };
-        self.event_handler.handle(|app| callback(app, &event_loop));
+        let mut event_loop =
+            ActiveEventLoop { app_state: Rc::clone(self), mtm: self.mtm, event_timestamp: None };
+        self.event_handler.handle(|app| callback(app, &mut event_loop));
     }
 
     /// dispatch `NewEvents(Init)` + `Resumed`

@@ -112,7 +112,7 @@ fn maybe_dispatch_device_event(app_state: &Rc<AppState>, event: &NSEvent) {
             let delta_y = event.deltaY() as f64;
 
             if delta_x != 0.0 || delta_y != 0.0 {
-                app_state.maybe_queue_with_handler(move |app, event_loop| {
+                app_state.queue_input(event, move |app, event_loop| {
                     app.device_event(event_loop, None, DeviceEvent::PointerMotion {
                         delta: (delta_x, delta_y),
                     });
@@ -121,7 +121,7 @@ fn maybe_dispatch_device_event(app_state: &Rc<AppState>, event: &NSEvent) {
         },
         NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown => {
             let button = event.buttonNumber() as u32;
-            app_state.maybe_queue_with_handler(move |app, event_loop| {
+            app_state.queue_input(event, move |app, event_loop| {
                 app.device_event(event_loop, None, DeviceEvent::Button {
                     button,
                     state: ElementState::Pressed,
@@ -130,7 +130,7 @@ fn maybe_dispatch_device_event(app_state: &Rc<AppState>, event: &NSEvent) {
         },
         NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
             let button = event.buttonNumber() as u32;
-            app_state.maybe_queue_with_handler(move |app, event_loop| {
+            app_state.queue_input(event, move |app, event_loop| {
                 app.device_event(event_loop, None, DeviceEvent::Button {
                     button,
                     state: ElementState::Released,

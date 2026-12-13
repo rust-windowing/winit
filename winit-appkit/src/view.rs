@@ -523,7 +523,7 @@ define_class!(
 
             if !had_ime_input || self.ivars().forward_key_to_app.get() {
                 let key_event = create_key_event(&event, true, event.isARepeat());
-                self.queue_event(WindowEvent::KeyboardInput {
+                self.queue_input(&event, WindowEvent::KeyboardInput {
                     device_id: None,
                     event: key_event,
                     is_synthetic: false,
@@ -540,7 +540,7 @@ define_class!(
 
             // We want to send keyboard input when we are currently in the ground state.
             if matches!(self.ivars().ime_state.get(), ImeState::Ground | ImeState::Disabled) {
-                self.queue_event(WindowEvent::KeyboardInput {
+                self.queue_input(&event, WindowEvent::KeyboardInput {
                     device_id: None,
                     event: create_key_event(&event, false, false),
                     is_synthetic: false,
@@ -589,11 +589,11 @@ define_class!(
                 .expect("could not find current event");
 
             self.update_modifiers(&event, false);
-            let event = create_key_event(&event, true, event.isARepeat());
+            let key_event = create_key_event(&event, true, event.isARepeat());
 
-            self.queue_event(WindowEvent::KeyboardInput {
+            self.queue_input(&event, WindowEvent::KeyboardInput {
                 device_id: None,
-                event,
+                event: key_event,
                 is_synthetic: false,
             });
         }
@@ -711,7 +711,7 @@ define_class!(
 
             let position = self.mouse_view_point(event).to_physical(self.scale_factor());
 
-            self.queue_event(WindowEvent::PointerEntered {
+            self.queue_input(event, WindowEvent::PointerEntered {
                 device_id: None,
                 primary: true,
                 position,
@@ -725,7 +725,7 @@ define_class!(
 
             let position = self.mouse_view_point(event).to_physical(self.scale_factor());
 
-            self.queue_event(WindowEvent::PointerLeft {
+            self.queue_input(event, WindowEvent::PointerLeft {
                 device_id: None,
                 primary: true,
                 position: Some(position),
@@ -780,7 +780,12 @@ define_class!(
             self.ivars().app_state.maybe_queue_with_handler(move |app, event_loop| {
                 app.device_event(event_loop, None, DeviceEvent::MouseWheel { delta })
             });
-            self.queue_event(WindowEvent::MouseWheel { device_id: None, delta, phase, source });
+            self.queue_input(event, WindowEvent::MouseWheel {
+                device_id: None,
+                delta,
+                phase,
+                source,
+            });
         }
 
         #[unsafe(method(magnifyWithEvent:))]
@@ -798,7 +803,7 @@ define_class!(
                 _ => return,
             };
 
-            self.queue_event(WindowEvent::PinchGesture {
+            self.queue_input(event, WindowEvent::PinchGesture {
                 device_id: None,
                 delta: event.magnification(),
                 phase,
@@ -811,7 +816,7 @@ define_class!(
 
             self.mouse_motion(event);
 
-            self.queue_event(WindowEvent::DoubleTapGesture { device_id: None });
+            self.queue_input(event, WindowEvent::DoubleTapGesture { device_id: None });
         }
 
         #[unsafe(method(rotateWithEvent:))]
@@ -829,7 +834,7 @@ define_class!(
                 _ => return,
             };
 
-            self.queue_event(WindowEvent::RotationGesture {
+            self.queue_input(event, WindowEvent::RotationGesture {
                 device_id: None,
                 delta: event.rotation(),
                 phase,
@@ -840,7 +845,7 @@ define_class!(
         fn pressure_change_with_event(&self, event: &NSEvent) {
             let _entered = debug_span!("pressureChangeWithEvent:").entered();
 
-            self.queue_event(WindowEvent::TouchpadPressure {
+            self.queue_input(event, WindowEvent::TouchpadPressure {
                 device_id: None,
                 pressure: event.pressure(),
                 stage: event.stage() as i64,
@@ -954,6 +959,13 @@ impl WinitView {
 
     fn window(&self) -> Retained<NSWindow> {
         (**self).window().expect("view must be installed in a window")
+    }
+
+    fn queue_input(&self, source: &NSEvent, event: WindowEvent) {
+        let window_id = window_id(&self.window());
+        self.ivars().app_state.queue_input(source, move |app, event_loop| {
+            app.window_event(event_loop, window_id, event);
+        });
     }
 
     fn queue_event(&self, event: WindowEvent) {
@@ -1212,7 +1224,7 @@ impl WinitView {
                 drop(phys_mod_state);
 
                 for event in events {
-                    self.queue_event(event);
+                    self.queue_input(ns_event, event);
                 }
             }
         }
@@ -1221,7 +1233,7 @@ impl WinitView {
             return;
         }
 
-        self.queue_event(WindowEvent::ModifiersChanged(self.ivars().modifiers.get()));
+        self.queue_input(ns_event, WindowEvent::ModifiersChanged(self.ivars().modifiers.get()));
     }
 
     pub(crate) fn set_dragging_session(&self, drag: Retained<NSDraggingSession>) {
@@ -1266,7 +1278,7 @@ impl WinitView {
                 ElementState::Released => self.ivars().next_click_is_activation.replace(false),
             };
 
-        self.queue_event(WindowEvent::PointerButton {
+        self.queue_input(event, WindowEvent::PointerButton {
             device_id: None,
             primary: true,
             state: button_state,
@@ -1294,7 +1306,7 @@ impl WinitView {
 
         self.update_modifiers(event, false);
 
-        self.queue_event(WindowEvent::PointerMoved {
+        self.queue_input(event, WindowEvent::PointerMoved {
             device_id: None,
             primary: true,
             position: view_point.to_physical(self.scale_factor()),
