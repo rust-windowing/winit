@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
-use std::mem::MaybeUninit;
 use std::os::raw::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,9 +15,11 @@ use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, CGRect, CGSize,
     kCFRunLoopCommonModes,
 };
-use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIEvent, UIView, UIWindow};
+use objc2_foundation::NSProcessInfo;
+use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
 use winit_common::core_foundation::EventLoopProxy;
 use winit_common::event_handler::EventHandler;
+use winit_common::timestamp::UptimeClock;
 use winit_core::application::ApplicationHandler;
 use winit_core::event::{StartCause, SurfaceSizeWriter, WindowEvent};
 use winit_core::event_loop::ControlFlow;
@@ -72,59 +73,6 @@ struct PendingEvent {
     timestamp: Option<Instant>,
 }
 
-struct InputClock {
-    uptime: f64,
-    instant: Instant,
-}
-
-impl InputClock {
-    fn new() -> Option<Self> {
-        // UIKit event timestamps and Rust's Apple Instant both use awake system uptime.
-        let mut uptime = MaybeUninit::<libc::timespec>::uninit();
-        // SAFETY: The pointer refers to writable storage for a timespec.
-        if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, uptime.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        let instant = Instant::now();
-        // SAFETY: A successful clock_gettime initialized the timespec.
-        let uptime = unsafe { uptime.assume_init() };
-        let uptime = uptime.tv_sec as f64 + uptime.tv_nsec as f64 * 1e-9;
-        Some(Self { uptime, instant })
-    }
-
-    fn timestamp(&self, uptime: Option<f64>) -> Option<Instant> {
-        let offset = uptime? - self.uptime;
-        let delta = Duration::try_from_secs_f64(offset.abs()).ok()?;
-        if offset < 0.0 { self.instant.checked_sub(delta) } else { self.instant.checked_add(delta) }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn input_timestamps_can_precede_or_follow_calibration() {
-        let instant = Instant::now();
-        let clock = InputClock { uptime: 10.0, instant };
-        let delta = Duration::from_millis(125);
-
-        assert_eq!(clock.timestamp(Some(9.875)), Some(instant - delta));
-        assert_eq!(clock.timestamp(Some(10.0)), Some(instant));
-        assert_eq!(clock.timestamp(Some(10.125)), Some(instant + delta));
-    }
-
-    #[test]
-    fn missing_or_invalid_input_timestamps_are_unavailable() {
-        let clock = InputClock { uptime: 10.0, instant: Instant::now() };
-
-        assert_eq!(clock.timestamp(None), None);
-        assert_eq!(clock.timestamp(Some(f64::NAN)), None);
-        assert_eq!(clock.timestamp(Some(f64::INFINITY)), None);
-        assert_eq!(clock.timestamp(Some(f64::MAX)), None);
-    }
-}
-
 // this is the state machine for the app lifecycle
 #[derive(Clone, Copy, Debug)]
 #[must_use = "dropping `AppStateImpl` without inspecting it is probably a bug"]
@@ -143,7 +91,7 @@ pub(crate) struct AppState {
     waker: EventLoopWaker,
     event_loop_proxy: Arc<EventLoopProxy>,
     queued_events: Cell<Vec<PendingEvent>>,
-    input_clock: Option<InputClock>,
+    input_clock: Option<UptimeClock>,
     queued_gpu_redraws: Cell<HashSet<WindowId>>,
 }
 
@@ -177,7 +125,9 @@ impl AppState {
                 waker: EventLoopWaker::new(CFRunLoop::main().unwrap()),
                 event_loop_proxy,
                 queued_events: Cell::new(Vec::new()),
-                input_clock: InputClock::new(),
+                input_clock: UptimeClock::calibrate(|| {
+                    Duration::try_from_secs_f64(NSProcessInfo::processInfo().systemUptime()).ok()
+                }),
                 queued_gpu_redraws: Cell::new(HashSet::new()),
             })
             .is_ok()
@@ -358,16 +308,28 @@ pub(crate) fn handle_nonuser_events<I: IntoIterator<Item = EventWrapper>>(
     handle_events(mtm, events.into_iter().map(|event| PendingEvent { event, timestamp: None }));
 }
 
-pub(crate) fn handle_input_events(
+pub(crate) fn handle_touch_events(
     mtm: MainThreadMarker,
-    source: Option<&UIEvent>,
-    events: impl IntoIterator<Item = EventWrapper>,
+    events: impl IntoIterator<Item = (EventWrapper, f64)>,
 ) {
-    let timestamp = AppState::get(mtm)
-        .input_clock
-        .as_ref()
-        .and_then(|clock| clock.timestamp(source.map(UIEvent::timestamp)));
-    handle_events(mtm, events.into_iter().map(|event| PendingEvent { event, timestamp }));
+    let clock = AppState::get(mtm).input_clock;
+    handle_events(mtm, touch_events(clock, events));
+}
+
+fn touch_events(
+    clock: Option<UptimeClock>,
+    events: impl IntoIterator<Item = (EventWrapper, f64)>,
+) -> impl Iterator<Item = PendingEvent> {
+    events.into_iter().map(move |(event, uptime)| PendingEvent {
+        event,
+        timestamp: clock.and_then(|clock| clock.timestamp_secs(uptime)),
+    })
+}
+
+fn enqueue(queue: &Cell<Vec<PendingEvent>>, events: impl IntoIterator<Item = PendingEvent>) {
+    let mut pending = queue.take();
+    pending.extend(events);
+    queue.set(pending);
 }
 
 fn handle_events(mtm: MainThreadMarker, events: impl IntoIterator<Item = PendingEvent>) {
@@ -378,9 +340,7 @@ fn handle_events(mtm: MainThreadMarker, events: impl IntoIterator<Item = Pending
 
     if !get_handler(mtm).ready() {
         // Prevent re-entrancy; queue the events up for once we're done handling the event instead.
-        let mut queued_events = this.queued_events.take();
-        queued_events.extend(events);
-        this.queued_events.set(queued_events);
+        enqueue(&this.queued_events, events);
         return;
     }
 
@@ -623,5 +583,36 @@ impl EventLoopWaker {
                 duration.subsec_nanos() as f64 / 1_000_000_000.0 + duration.as_secs() as f64;
             self.timer.set_next_fire_date(current + fsecs);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_touches_keep_their_individual_timestamps() {
+        let clock = Some(UptimeClock::new(Duration::from_secs(10), Instant::now()));
+        let queue = Cell::new(Vec::new());
+        let event = || EventWrapper::Window {
+            window_id: WindowId::from_raw(1),
+            event: WindowEvent::PointerMoved {
+                device_id: None,
+                primary: true,
+                position: Default::default(),
+                source: winit_core::event::PointerSource::Touch {
+                    finger_id: winit_core::event::FingerId::from_raw(1),
+                    force: None,
+                },
+            },
+        };
+        enqueue(&queue, touch_events(clock, [(event(), 9.875), (event(), 10.0)]));
+        enqueue(&queue, [PendingEvent { event: event(), timestamp: None }]);
+        let pending = queue.take();
+        assert_eq!(
+            pending[1].timestamp.unwrap() - pending[0].timestamp.unwrap(),
+            Duration::from_millis(125)
+        );
+        assert_eq!(pending[2].timestamp, None);
     }
 }

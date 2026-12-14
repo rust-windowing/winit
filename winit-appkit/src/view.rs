@@ -777,7 +777,7 @@ define_class!(
 
             self.update_modifiers(event, false);
 
-            self.ivars().app_state.maybe_queue_with_handler(move |app, event_loop| {
+            self.ivars().app_state.queue_input(event, move |app, event_loop| {
                 app.device_event(event_loop, None, DeviceEvent::MouseWheel { delta })
             });
             self.queue_input(event, WindowEvent::MouseWheel {

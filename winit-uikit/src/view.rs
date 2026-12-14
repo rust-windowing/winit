@@ -133,27 +133,27 @@ define_class!(
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
-        fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
-            self.handle_touches(touches, event)
+            self.handle_touches(touches)
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesMoved:withEvent:").entered();
-            self.handle_touches(touches, event)
+            self.handle_touches(touches)
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
-        fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesEnded:withEvent:").entered();
-            self.handle_touches(touches, event)
+            self.handle_touches(touches)
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
-        fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesCancelled:withEvent:").entered();
-            self.handle_touches(touches, event)
+            self.handle_touches(touches)
         }
 
         #[unsafe(method(pinchGesture:))]
@@ -475,9 +475,12 @@ impl WinitView {
         }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+    fn handle_touches(&self, touches: &NSSet<UITouch>) {
         let mut touch_events = Vec::new();
         for touch in touches {
+            // A single UIEvent can contain samples from different points in time.
+            let uptime = touch.timestamp();
+            let mut push = |event| touch_events.push((event, uptime));
             let logical_location = touch.locationInView(Some(self));
             let touch_type = touch.r#type();
             let force = if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
@@ -538,7 +541,7 @@ impl WinitView {
                         }
                     };
 
-                    touch_events.push(EventWrapper::Window {
+                    push(EventWrapper::Window {
                         window_id,
                         event: WindowEvent::PointerEntered {
                             device_id: None,
@@ -551,7 +554,7 @@ impl WinitView {
                             },
                         },
                     });
-                    touch_events.push(EventWrapper::Window {
+                    push(EventWrapper::Window {
                         window_id,
                         event: WindowEvent::PointerButton {
                             device_id: None,
@@ -586,7 +589,7 @@ impl WinitView {
                         })
                     };
 
-                    touch_events.push(EventWrapper::Window {
+                    push(EventWrapper::Window {
                         window_id,
                         event: WindowEvent::PointerMoved {
                             device_id: None,
@@ -610,7 +613,7 @@ impl WinitView {
                     };
 
                     if let UITouchPhase::Ended = phase {
-                        touch_events.push(EventWrapper::Window {
+                        push(EventWrapper::Window {
                             window_id,
                             event: WindowEvent::PointerButton {
                                 device_id: None,
@@ -632,7 +635,7 @@ impl WinitView {
                         });
                     }
 
-                    touch_events.push(EventWrapper::Window {
+                    push(EventWrapper::Window {
                         window_id,
                         event: WindowEvent::PointerLeft {
                             device_id: None,
@@ -650,7 +653,7 @@ impl WinitView {
             }
         }
         let mtm = MainThreadMarker::new().unwrap();
-        app_state::handle_input_events(mtm, event, touch_events);
+        app_state::handle_touch_events(mtm, touch_events);
     }
 
     fn tablet_tool_data_for_pencil(&self, touch: &UITouch) -> TabletToolData {

@@ -12,6 +12,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSRun
 use objc2_foundation::{NSNotification, NSProcessInfo};
 use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use winit_common::event_handler::EventHandler;
+use winit_common::timestamp::UptimeClock;
 use winit_core::application::ApplicationHandler;
 use winit_core::event::{StartCause, WindowEvent};
 use winit_core::event_loop::ControlFlow;
@@ -33,7 +34,7 @@ pub(super) struct AppState {
     run_loop: MainRunLoop,
     event_loop_proxy: Arc<EventLoopProxy>,
     event_handler: EventHandler,
-    input_clock: (f64, Instant),
+    input_clock: Option<UptimeClock>,
     stop_on_launch: Cell<bool>,
     stop_before_wait: Cell<bool>,
     stop_after_wait: Cell<bool>,
@@ -79,7 +80,9 @@ impl AppState {
             run_loop: MainRunLoop::get(mtm),
             event_loop_proxy,
             event_handler: EventHandler::new(),
-            input_clock: (NSProcessInfo::processInfo().systemUptime(), Instant::now()),
+            input_clock: UptimeClock::calibrate(|| {
+                Duration::try_from_secs_f64(NSProcessInfo::processInfo().systemUptime()).ok()
+            }),
             stop_on_launch: Cell::new(false),
             stop_before_wait: Cell::new(false),
             stop_after_wait: Cell::new(false),
@@ -301,11 +304,7 @@ impl AppState {
     ) {
         // NSEvent timestamps use system uptime. Capture the timestamp before queueing,
         // including for events already pending when the event loop was created.
-        let (uptime, instant) = self.input_clock;
-        let offset = event.timestamp() - uptime;
-        let timestamp = Duration::try_from_secs_f64(offset.abs()).ok().and_then(|delta| {
-            if offset < 0.0 { instant.checked_sub(delta) } else { instant.checked_add(delta) }
-        });
+        let timestamp = self.input_clock.and_then(|clock| clock.timestamp_secs(event.timestamp()));
         self.maybe_queue_with_handler(move |app, event_loop| {
             event_loop.event_timestamp = timestamp;
             callback(app, event_loop);
