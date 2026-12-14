@@ -1,34 +1,144 @@
 //! Mapping native input clocks to Rust instants.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-/// A sample pairing a wrapping millisecond counter with a local instant.
+/// Maps a non-wrapping platform clock to local instants.
 #[derive(Clone, Copy, Debug)]
-pub struct MillisClock {
-    ticks: u32,
+pub struct UptimeClock {
+    uptime: Duration,
     instant: Instant,
+}
+
+impl UptimeClock {
+    pub fn new(uptime: Duration, instant: Instant) -> Self {
+        Self { uptime, instant }
+    }
+
+    pub fn calibrate(mut uptime: impl FnMut() -> Option<Duration>) -> Option<Self> {
+        Self::from_samples(|| {
+            let before = Instant::now();
+            let elapsed = uptime()?;
+            Some((before, elapsed, Instant::now()))
+        })
+    }
+
+    fn from_samples(
+        mut sample: impl FnMut() -> Option<(Instant, Duration, Instant)>,
+    ) -> Option<Self> {
+        // Bracket the uptime read and use the tightest interval, so a single
+        // preemption at startup doesn't shift all subsequent input timestamps.
+        let (before, uptime, after) =
+            (0..3).filter_map(|_| sample()).min_by_key(|(before, _, after)| *after - *before)?;
+        Some(Self::new(uptime, before + (after - before) / 2))
+    }
+
+    pub fn timestamp(self, elapsed: Duration) -> Option<Instant> {
+        let delta = elapsed.abs_diff(self.uptime);
+        if elapsed < self.uptime {
+            self.instant.checked_sub(delta)
+        } else {
+            self.instant.checked_add(delta)
+        }
+    }
+
+    pub fn timestamp_secs(self, seconds: f64) -> Option<Instant> {
+        self.timestamp(Duration::try_from_secs_f64(seconds).ok()?)
+    }
+
+    /// For servers with an unknown epoch, learn a tighter offset whenever
+    /// an event arrives sooner than the current mapping predicts.
+    pub fn observe(&mut self, elapsed: Duration, received: Instant) -> Option<Instant> {
+        let mapped = self.timestamp(elapsed)?;
+        if mapped > received {
+            *self = Self::new(elapsed, received);
+            return Some(received);
+        }
+        Some(mapped)
+    }
+}
+
+/// A sample pairing a wrapping millisecond counter with a local instant.
+#[derive(Debug)]
+pub struct MillisClock {
+    anchor: Cell<(u32, Instant)>,
 }
 
 impl MillisClock {
     pub fn new(ticks: u32, instant: Instant) -> Self {
-        Self { ticks, instant }
+        Self { anchor: Cell::new((ticks, instant)) }
     }
 
     /// Select the wrap period nearest to receipt, even after long periods without input.
     /// This assumes the event was generated within half a period (~24.9 days) of receipt.
-    pub fn timestamp(self, ticks: u32, received: Instant) -> Option<Instant> {
-        let elapsed = received.saturating_duration_since(self.instant).as_millis();
-        let expected = self.ticks.wrapping_add(elapsed as u32);
+    pub fn timestamp(&self, ticks: u32, received: Instant) -> Option<Instant> {
+        let (origin, instant) = self.anchor.get();
+        let elapsed = received.saturating_duration_since(instant).as_millis();
+        let expected = origin.wrapping_add(elapsed as u32);
         let offset = ticks.wrapping_sub(expected) as i32;
         let millis = elapsed as i128 + i128::from(offset);
         let delta = Duration::from_millis(millis.unsigned_abs().try_into().ok()?);
-        if millis < 0 { self.instant.checked_sub(delta) } else { self.instant.checked_add(delta) }
+        if millis < 0 {
+            return instant.checked_sub(delta);
+        }
+        let mapped = instant.checked_add(delta)?;
+        // A delayed first sample or coarse calibration can place events in the
+        // future. Correct the offset once, preserving later queued intervals.
+        if mapped > received {
+            self.anchor.set((ticks, received));
+            return Some(received);
+        }
+        Some(mapped)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uptime_uses_the_tightest_sample() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut samples = [
+            (start, ms(9949), start + ms(50)),
+            (start + ms(50), ms(10000), start + ms(52)),
+            (start + ms(52), ms(10050), start + ms(101)),
+        ]
+        .into_iter();
+        let clock = UptimeClock::from_samples(|| samples.next()).unwrap();
+        let midpoint = start + ms(51);
+        assert_eq!(clock.timestamp_secs(9.875), Some(midpoint - ms(125)));
+        assert_eq!(clock.timestamp_secs(10.0), Some(midpoint));
+        assert_eq!(clock.timestamp_secs(10.125), Some(midpoint + ms(125)));
+    }
+
+    #[test]
+    fn invalid_uptime_is_unavailable() {
+        let clock = UptimeClock::new(Duration::from_secs(10), Instant::now());
+        for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(clock.timestamp_secs(invalid), None);
+        }
+    }
+
+    #[test]
+    fn delayed_first_sample_does_not_shift_later_events() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let clock = MillisClock::new(0, start + ms(150));
+        assert_eq!(clock.timestamp(200, start + ms(200)), Some(start + ms(200)));
+        assert_eq!(clock.timestamp(210, start + ms(250)), Some(start + ms(210)));
+        assert_eq!(clock.timestamp(205, start + ms(260)), Some(start + ms(205)));
+    }
+
+    #[test]
+    fn relative_motion_recovers_after_a_delayed_first_sample() {
+        let start = Instant::now();
+        let us = Duration::from_micros;
+        let mut clock = UptimeClock::new(us(0), start + us(150_000));
+        assert_eq!(clock.observe(us(200_000), start + us(200_000)), Some(start + us(200_000)));
+        assert_eq!(clock.observe(us(200_125), start + us(210_000)), Some(start + us(200_125)));
+    }
 
     #[test]
     fn queued_and_out_of_order() {
