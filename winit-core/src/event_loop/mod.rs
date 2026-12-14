@@ -186,6 +186,9 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///   delivery delay is observed. Wayland relative motion has its own clock. Intervals within
     ///   one clock are more reliable than absolute latency estimates. X11 input with a zero
     ///   timestamp or sent via `SendEvent` returns `None`.
+    /// - **Redox (Orbital):** Returns `None` because `orbclient` input events carry no timestamp. A
+    ///   single read can return multiple events, so Winit cannot infer the intervals between them
+    ///   from the time of receipt.
     /// - **Other platforms:** Always returns `None`.
     fn event_timestamp(&self) -> Option<Instant> {
         None
