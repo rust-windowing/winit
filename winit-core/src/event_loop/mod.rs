@@ -173,15 +173,19 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     /// ## Platform-specific
     ///
     /// - **Windows:** Message posting time for queued keyboard, mouse and raw input messages
-    ///   dispatched by Winit. This has millisecond units and can be coarse.
+    ///   dispatched by Winit. Touch and pen events use system timestamps for individual samples
+    ///   when available, falling back to the message time. These clocks have millisecond units and
+    ///   can be coarse.
     /// - **Android:** Motion and key event times.
     /// - **macOS:** AppKit event timestamps.
-    /// - **UIKit (iOS, tvOS, visionOS):** Touch and Pencil pointer events with a UIKit event
-    ///   timestamp. Gesture recognizer and text input callbacks do not supply a timestamp.
+    /// - **UIKit (iOS, tvOS, visionOS):** Each touch or Pencil sample uses its own
+    ///   `UITouch.timestamp`. Gesture recognizer and text input callbacks do not supply a
+    ///   timestamp.
     /// - **Web:** DOM event timestamps for keyboard, pointer (including touch), and wheel input.
-    /// - **X11 and Wayland:** Server time, anchored to the arrival of the first timestamped input
-    ///   event. Wayland relative motion has its own clock. Intervals within one clock are more
-    ///   reliable than absolute latency estimates.
+    /// - **X11 and Wayland:** Server time calibrated against receipt, adjusted when a lower
+    ///   delivery delay is observed. Wayland relative motion has its own clock. Intervals within
+    ///   one clock are more reliable than absolute latency estimates. X11 input with a zero
+    ///   timestamp or sent via `SendEvent` returns `None`.
     /// - **Other platforms:** Always returns `None`.
     fn event_timestamp(&self) -> Option<Instant> {
         None
