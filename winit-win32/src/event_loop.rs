@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::Input::Pointer::{
 };
 use windows_sys::Win32::UI::Input::Touch::{
     CloseTouchInputHandle, GetTouchInputInfo, TOUCHEVENTF_DOWN, TOUCHEVENTF_MOVE,
-    TOUCHEVENTF_PRIMARY, TOUCHEVENTF_UP, TOUCHINPUT,
+    TOUCHEVENTF_PRIMARY, TOUCHEVENTF_UP, TOUCHINPUT, TOUCHINPUTMASKF_TIMEFROMSYSTEM,
 };
 use windows_sys::Win32::UI::Input::{
     MOUSE_MOVE_RELATIVE, RAWINPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
@@ -1329,6 +1329,10 @@ pub(super) unsafe extern "system" fn public_window_callback(
 }
 
 impl EventLoopRunner {
+    fn sample_time(&self, ticks: Option<u32>, message_time: Option<Instant>) -> Option<Instant> {
+        ticks.and_then(|ticks| self.clock.timestamp(ticks, Instant::now())).or(message_time)
+    }
+
     fn take_message_time(
         &self,
         window: HWND,
@@ -2197,6 +2201,11 @@ unsafe fn public_window_callback_inner(
             } {
                 unsafe { inputs.set_len(pcount) };
                 for input in &inputs {
+                    // Provider-defined timestamps need not use the system clock.
+                    let ticks = (input.dwMask & TOUCHINPUTMASKF_TIMEFROMSYSTEM != 0)
+                        .then_some(input.dwTime);
+                    let sample = userdata.event_loop_runner.sample_time(ticks, timestamp);
+                    let send_touch = |event| userdata.send_window_event_at(window, sample, event);
                     let mut position = POINT { x: input.x / 100, y: input.y / 100 };
 
                     if unsafe { ScreenToClient(window, &mut position) } == false.into() {
@@ -2211,13 +2220,13 @@ unsafe fn public_window_callback_inner(
                     let primary = util::has_flag(input.dwFlags, TOUCHEVENTF_PRIMARY);
 
                     if util::has_flag(input.dwFlags, TOUCHEVENTF_DOWN) {
-                        userdata.send_window_event(window, WindowEvent::PointerEntered {
+                        send_touch(WindowEvent::PointerEntered {
                             device_id: None,
                             primary,
                             position,
                             kind: PointerKind::Touch(finger_id),
                         });
-                        userdata.send_window_event(window, WindowEvent::PointerButton {
+                        send_touch(WindowEvent::PointerButton {
                             device_id: None,
                             primary,
                             state: Pressed,
@@ -2226,7 +2235,7 @@ unsafe fn public_window_callback_inner(
                             is_macos_activation_click: false,
                         });
                     } else if util::has_flag(input.dwFlags, TOUCHEVENTF_UP) {
-                        userdata.send_window_event(window, WindowEvent::PointerButton {
+                        send_touch(WindowEvent::PointerButton {
                             device_id: None,
                             primary,
                             state: Released,
@@ -2234,14 +2243,14 @@ unsafe fn public_window_callback_inner(
                             button: Touch { finger_id, force: None },
                             is_macos_activation_click: false,
                         });
-                        userdata.send_window_event(window, WindowEvent::PointerLeft {
+                        send_touch(WindowEvent::PointerLeft {
                             device_id: None,
                             primary,
                             position: Some(position),
                             kind: PointerKind::Touch(finger_id),
                         });
                     } else if util::has_flag(input.dwFlags, TOUCHEVENTF_MOVE) {
-                        userdata.send_window_event(window, WindowEvent::PointerMoved {
+                        send_touch(WindowEvent::PointerMoved {
                             device_id: None,
                             primary,
                             position,
@@ -2305,6 +2314,10 @@ unsafe fn public_window_callback_inner(
                 // The information retrieved appears in reverse chronological order, with the most
                 // recent entry in the first row of the returned array
                 for pointer_info in pointer_infos.iter().rev() {
+                    // Coalesced touch and pen history can span several system ticks.
+                    let ticks = (pointer_info.dwTime != 0).then_some(pointer_info.dwTime);
+                    let sample = userdata.event_loop_runner.sample_time(ticks, timestamp);
+                    let send_touch = |event| userdata.send_window_event_at(window, sample, event);
                     let mut device_rect = mem::MaybeUninit::uninit();
                     let mut display_rect = mem::MaybeUninit::uninit();
 
@@ -2381,14 +2394,14 @@ unsafe fn public_window_callback_inner(
                         };
 
                         if is_down {
-                            userdata.send_window_event(window, WindowEvent::PointerEntered {
+                            send_touch(WindowEvent::PointerEntered {
                                 device_id: None,
                                 primary,
                                 position,
                                 kind,
                             });
 
-                            userdata.send_window_event(window, WindowEvent::PointerButton {
+                            send_touch(WindowEvent::PointerButton {
                                 device_id: None,
                                 primary,
                                 state: Pressed,
@@ -2397,7 +2410,7 @@ unsafe fn public_window_callback_inner(
                                 is_macos_activation_click: false,
                             });
                         } else {
-                            userdata.send_window_event(window, WindowEvent::PointerButton {
+                            send_touch(WindowEvent::PointerButton {
                                 device_id: None,
                                 primary,
                                 state: Released,
@@ -2405,7 +2418,7 @@ unsafe fn public_window_callback_inner(
                                 button,
                                 is_macos_activation_click: false,
                             });
-                            userdata.send_window_event(window, WindowEvent::PointerLeft {
+                            send_touch(WindowEvent::PointerLeft {
                                 device_id: None,
                                 primary,
                                 position: Some(position),
@@ -2425,7 +2438,7 @@ unsafe fn public_window_callback_inner(
                             _ => PointerSource::Unknown,
                         };
 
-                        userdata.send_window_event(window, WindowEvent::PointerMoved {
+                        send_touch(WindowEvent::PointerMoved {
                             device_id: None,
                             primary,
                             position,
@@ -3043,6 +3056,21 @@ fn inverted_wheel_delta(value: i16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_history_preserves_sample_times_and_falls_back_to_message_time() {
+        let mut runner = EventLoopRunner::new(0, ptr::null_mut());
+        let message_time = Instant::now();
+        let first = message_time - Duration::from_millis(25);
+        runner.clock = winit_common::timestamp::MillisClock::new(100, first);
+        assert_eq!(runner.sample_time(Some(100), Some(message_time)), Some(first));
+        assert_eq!(
+            runner.sample_time(Some(107), Some(message_time)),
+            Some(first + Duration::from_millis(7))
+        );
+        assert_eq!(runner.sample_time(None, Some(message_time)), Some(message_time));
+        assert_eq!(runner.sample_time(None, None), None);
+    }
 
     #[test]
     fn inverted_wheel_delta_handles_minimum_value() {
