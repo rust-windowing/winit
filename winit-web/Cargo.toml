@@ -67,6 +67,7 @@ web_sys = { workspace = true, features = [
     "OrientationLockType",
     "OrientationType",
     "PageTransitionEvent",
+    "Performance",
     "Permissions",
     "PermissionState",
     "PermissionStatus",
@@ -89,6 +90,9 @@ web_sys = { workspace = true, features = [
 [target.'cfg(target_feature = "atomics")'.dependencies]
 atomic-waker.workspace = true
 concurrent-queue.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

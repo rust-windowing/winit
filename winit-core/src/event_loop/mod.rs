@@ -178,6 +178,7 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     /// - **macOS:** AppKit event timestamps.
     /// - **UIKit (iOS, tvOS, visionOS):** Touch and Pencil pointer events with a UIKit event
     ///   timestamp. Gesture recognizer and text input callbacks do not supply a timestamp.
+    /// - **Web:** DOM event timestamps for keyboard, pointer (including touch), and wheel input.
     /// - **X11 and Wayland:** Server time, anchored to the arrival of the first timestamped input
     ///   event. Wayland relative motion has its own clock. Intervals within one clock are more
     ///   reliable than absolute latency estimates.

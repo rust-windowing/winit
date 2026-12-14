@@ -36,7 +36,7 @@ impl PointerHandler {
     pub fn on_pointer_leave<F>(&mut self, canvas_common: &Common, mut handler: F)
     where
         F: 'static
-            + FnMut(ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, PointerKind),
+            + FnMut(f64, ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, PointerKind),
     {
         let window = canvas_common.window.clone();
         self.on_cursor_leave =
@@ -47,14 +47,21 @@ impl PointerHandler {
                 let position =
                     event::pointer_position(&event).to_physical(super::scale_factor(&window));
                 let kind = event::pointer_kind(&event, pointer_id);
-                handler(modifiers, device_id, event.is_primary(), position, kind);
+                handler(
+                    event.time_stamp(),
+                    modifiers,
+                    device_id,
+                    event.is_primary(),
+                    position,
+                    kind,
+                );
             }));
     }
 
     pub fn on_pointer_enter<F>(&mut self, canvas_common: &Common, mut handler: F)
     where
         F: 'static
-            + FnMut(ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, PointerKind),
+            + FnMut(f64, ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, PointerKind),
     {
         let window = canvas_common.window.clone();
         self.on_cursor_enter =
@@ -65,14 +72,21 @@ impl PointerHandler {
                 let position =
                     event::pointer_position(&event).to_physical(super::scale_factor(&window));
                 let kind = event::pointer_kind(&event, pointer_id);
-                handler(modifiers, device_id, event.is_primary(), position, kind);
+                handler(
+                    event.time_stamp(),
+                    modifiers,
+                    device_id,
+                    event.is_primary(),
+                    position,
+                    kind,
+                );
             }));
     }
 
     pub fn on_pointer_release<C>(&mut self, canvas_common: &Common, mut handler: C)
     where
         C: 'static
-            + FnMut(ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, ButtonSource),
+            + FnMut(f64, ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, ButtonSource),
     {
         let window = canvas_common.window.clone();
         self.on_pointer_release =
@@ -94,6 +108,7 @@ impl PointerHandler {
                 };
 
                 handler(
+                    event.time_stamp(),
                     modifiers,
                     mkdid(pointer_id),
                     event.is_primary(),
@@ -110,7 +125,7 @@ impl PointerHandler {
         prevent_default: Rc<Cell<bool>>,
     ) where
         C: 'static
-            + FnMut(ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, ButtonSource),
+            + FnMut(f64, ModifiersState, Option<DeviceId>, bool, PhysicalPosition<f64>, ButtonSource),
     {
         let window = canvas_common.window.clone();
         let canvas = canvas_common.raw().clone();
@@ -156,6 +171,7 @@ impl PointerHandler {
                 };
 
                 handler(
+                    event.time_stamp(),
                     modifiers,
                     mkdid(pointer_id),
                     event.is_primary(),
@@ -176,11 +192,12 @@ impl PointerHandler {
             + FnMut(
                 Option<DeviceId>,
                 &mut dyn Iterator<
-                    Item = (ModifiersState, bool, PhysicalPosition<f64>, PointerSource),
+                    Item = (f64, ModifiersState, bool, PhysicalPosition<f64>, PointerSource),
                 >,
             ),
         B: 'static
             + FnMut(
+                f64,
                 ModifiersState,
                 Option<DeviceId>,
                 bool,
@@ -233,6 +250,7 @@ impl PointerHandler {
                     };
 
                     button_handler(
+                        event.time_stamp(),
                         event::mouse_modifiers(&event),
                         device_id,
                         primary,
@@ -251,6 +269,7 @@ impl PointerHandler {
                     device_id,
                     &mut event::pointer_move_event(event).map(|event| {
                         (
+                            event.time_stamp(),
                             event::mouse_modifiers(&event),
                             event.is_primary(),
                             event::pointer_position(&event).to_physical(scale),
