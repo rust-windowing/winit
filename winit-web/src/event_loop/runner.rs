@@ -174,12 +174,9 @@ impl Shared {
         let navigator = window.navigator();
         #[allow(clippy::disallowed_methods)]
         let document = window.document().expect("Failed to obtain document");
-        // Anchor the Window's time origin in web-time's clock, which also works when
-        // web-time includes the time origin in Instant::now() for atomics builds.
-        let timestamp_origin = window.performance().and_then(|performance| {
-            let elapsed = duration_from_dom_timestamp(performance.now())?;
-            Instant::now().checked_sub(elapsed)
-        });
+        let timestamp_origin = window
+            .performance()
+            .and_then(|performance| dom_time_origin(|| (performance.now(), Instant::now())));
 
         Shared(Rc::<Execution>::new_cyclic(|weak| {
             let proxy_spawner = EventLoopProxy::new(main_thread, WeakShared(weak.clone()));
@@ -901,6 +898,18 @@ impl Shared {
     }
 }
 
+// web-time includes the time origin in Instant on atomics builds. Reading the
+// DOM clock first means a pause between reads can only increase the estimated
+// origin. Keep the smallest of several samples taken at startup.
+fn dom_time_origin(mut sample: impl FnMut() -> (f64, Instant)) -> Option<Instant> {
+    (0..3)
+        .filter_map(|_| {
+            let (elapsed, now) = sample();
+            now.checked_sub(duration_from_dom_timestamp(elapsed)?)
+        })
+        .min()
+}
+
 fn duration_from_dom_timestamp(timestamp: f64) -> Option<Duration> {
     if timestamp < 0.0 {
         return None;
@@ -933,6 +942,17 @@ pub(crate) enum Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calibration_ignores_a_pause_between_clock_reads() {
+        let origin = Instant::now();
+        let now = origin + Duration::from_millis(1050);
+        let mut samples =
+            [(1000.0, now), (1050.0, now), (1050.0, now + Duration::from_millis(1))].into_iter();
+        let calibrated = dom_time_origin(|| samples.next().unwrap()).unwrap();
+        assert_eq!(calibrated, origin);
+        assert_eq!(calibrated + duration_from_dom_timestamp(1050.0).unwrap(), now);
+    }
 
     #[test]
     fn dom_timestamp_keeps_submillisecond_precision() {
