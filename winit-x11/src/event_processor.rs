@@ -1103,7 +1103,8 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target.set_input_time(xev.time as xproto::Timestamp);
+        self.target
+            .set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0 || xev.keycode == 0);
 
         let window = match self.active_window {
             Some(window) => window,
@@ -1234,7 +1235,7 @@ impl EventProcessor {
         let window_id = mkwid(event.event as xproto::Window);
         let device_id = Some(mkdid(event.deviceid as xinput::DeviceId));
 
-        self.target.set_input_time(event.time as xproto::Timestamp);
+        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
 
         let Some(DeviceType::Mouse) = self
             .devices
@@ -1324,7 +1325,7 @@ impl EventProcessor {
     }
 
     fn xinput2_mouse_motion(&self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(event.time as xproto::Timestamp);
+        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
 
         let Some(DeviceType::Mouse) = self
             .devices
@@ -1409,7 +1410,7 @@ impl EventProcessor {
     }
 
     fn xinput2_mouse_enter(&self, event: &XIEnterEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(event.time as xproto::Timestamp);
+        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
 
         let window = event.event as xproto::Window;
         let window_id = mkwid(window);
@@ -1449,7 +1450,7 @@ impl EventProcessor {
     fn xinput2_mouse_left(&self, event: &XILeaveEvent, app: &mut dyn ApplicationHandler) {
         let window = event.event as xproto::Window;
 
-        self.target.set_input_time(event.time as xproto::Timestamp);
+        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
 
         // Leave, FocusIn, and FocusOut can be received by a window that's already
         // been destroyed, which the user presumably doesn't want to deal with.
@@ -1568,7 +1569,7 @@ impl EventProcessor {
     }
 
     fn xinput2_touch(&mut self, xev: &XIDeviceEvent, phase: i32, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(xev.time as xproto::Timestamp);
+        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
 
         let window = xev.event as xproto::Window;
         if self.window_exists(window) {
@@ -1650,7 +1651,7 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target.set_input_time(xev.time as xproto::Timestamp);
+        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
 
         if xev.flags & xinput2::XIPointerEmulated == 0 {
             let event = DeviceEvent::Button { state, button: xev.detail as u32 };
@@ -1659,7 +1660,7 @@ impl EventProcessor {
     }
 
     fn xinput2_raw_mouse_motion(&self, xev: &XIRawEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(xev.time as xproto::Timestamp);
+        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
 
         let did = Some(mkdid(xev.deviceid as xinput::DeviceId));
         let mask =
@@ -1713,7 +1714,7 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target.set_input_time(xev.time as xproto::Timestamp);
+        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
 
         let device_id = Some(mkdid(xev.sourceid as xinput::DeviceId));
         let keycode = xev.detail as u32;

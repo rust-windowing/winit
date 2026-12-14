@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 use std::vec::Drain;
 
-use winit_common::timestamp::MillisClock;
+use winit_common::timestamp::{MillisClock, UptimeClock};
 use winit_core::event::{DeviceEvent, WindowEvent};
 use winit_core::window::WindowId;
 
@@ -16,7 +16,7 @@ pub struct EventSink {
     window_events: Vec<(Event, Option<Instant>)>,
     input_clock: Option<MillisClock>,
     // Relative motion has a separate, 64-bit microsecond time base.
-    relative_clock: Option<(u64, Instant)>,
+    relative_clock: Option<UptimeClock>,
 }
 
 impl EventSink {
@@ -33,11 +33,12 @@ impl EventSink {
     /// Add new device event to a queue.
     #[inline]
     pub fn push_device_event(&mut self, event: DeviceEvent, micros: u64) {
-        let (origin, instant) =
-            *self.relative_clock.get_or_insert_with(|| (micros, Instant::now()));
-        let delta = Duration::from_micros(micros.abs_diff(origin));
-        let timestamp =
-            if micros >= origin { instant.checked_add(delta) } else { instant.checked_sub(delta) };
+        let now = Instant::now();
+        let elapsed = Duration::from_micros(micros);
+        let timestamp = self
+            .relative_clock
+            .get_or_insert_with(|| UptimeClock::new(elapsed, now))
+            .observe(elapsed, now);
         self.window_events.push((Event::DeviceEvent { event }, timestamp));
     }
 
@@ -78,6 +79,11 @@ mod tests {
     #[test]
     fn queued_events_keep_independent_time_bases() {
         let mut input = EventSink::new();
+        // Simulate already queued events so the synthetic intervals below
+        // can elapse before delivery, even on a very fast test machine.
+        let origin = Instant::now() - Duration::from_millis(10);
+        input.input_clock = Some(MillisClock::new(u32::MAX, origin));
+        input.relative_clock = Some(UptimeClock::new(Duration::from_secs(50), origin));
         let mut buffer = EventSink::new();
         let window = WindowId::from_raw(1);
         let motion = DeviceEvent::PointerMotion { delta: (1., 0.) };

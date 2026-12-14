@@ -764,12 +764,41 @@ impl AsRawFd for EventLoop {
     }
 }
 
+fn input_timestamp(
+    clock: &OnceCell<MillisClock>,
+    time: u32,
+    synthetic: bool,
+    received: Instant,
+) -> Option<Instant> {
+    // XIM commits and SendEvent messages need not carry a server time.
+    // At wraparound, leave the ambiguous zero tick unstamped without
+    // disturbing the calibration for the next tick.
+    if synthetic || time == x11rb::CURRENT_TIME {
+        return None;
+    }
+    clock.get_or_init(|| MillisClock::new(time, received)).timestamp(time, received)
+}
+
+#[test]
+fn invalid_input_does_not_anchor_the_server_clock() {
+    let clock = OnceCell::new();
+    let start = Instant::now();
+    assert_eq!(input_timestamp(&clock, 0, false, start), None);
+    assert_eq!(input_timestamp(&clock, 100, true, start), None);
+    assert!(clock.get().is_none());
+    assert_eq!(input_timestamp(&clock, u32::MAX, false, start), Some(start));
+    let later = start + Duration::from_millis(20);
+    assert_eq!(input_timestamp(&clock, 0, false, later), None);
+    assert_eq!(input_timestamp(&clock, 1, false, later), Some(start + Duration::from_millis(2)));
+}
+
 impl ActiveEventLoop {
-    pub(crate) fn set_input_time(&self, time: u32) {
-        self.xconn.set_timestamp(time);
-        let now = Instant::now();
-        let clock = self.input_clock.get_or_init(|| MillisClock::new(time, now));
-        self.event_timestamp.set(clock.timestamp(time, now));
+    pub(crate) fn set_input_time(&self, time: u32, synthetic: bool) {
+        let timestamp = input_timestamp(&self.input_clock, time, synthetic, Instant::now());
+        if timestamp.is_some() {
+            self.xconn.set_timestamp(time);
+        }
+        self.event_timestamp.set(timestamp);
     }
 
     /// Returns the `XConnection` of this events loop.
