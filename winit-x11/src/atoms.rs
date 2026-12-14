@@ -69,6 +69,9 @@ atom_manager! {
     _NET_STARTUP_INFO,
     _NET_STARTUP_ID,
 
+    // Focus-stealing prevention.
+    _NET_WM_USER_TIME,
+
     // WM window types.
     _NET_WM_WINDOW_TYPE_DESKTOP,
     _NET_WM_WINDOW_TYPE_DOCK,

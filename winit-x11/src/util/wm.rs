@@ -134,4 +134,27 @@ impl XConnection {
 
         wm_name.and_then(|wm_name| String::from_utf8(wm_name).ok())
     }
+
+    /// Set `_NET_WM_USER_TIME` on `window` to the time of a user input event, like GTK and Qt do
+    /// on every key and button press.
+    ///
+    /// Window managers with focus-stealing prevention compare it with the time of activation
+    /// requests. `CurrentTime` (`0`) is skipped, since in this property it means that the window
+    /// should not be focused when mapped.
+    pub fn set_user_time(&self, window: xproto::Window, time: xproto::Timestamp) {
+        if time == x11rb::CURRENT_TIME {
+            return;
+        }
+
+        let user_time_atom = self.atoms()[_NET_WM_USER_TIME];
+        if let Ok(cookie) = self.change_property(
+            window,
+            user_time_atom,
+            xproto::Atom::from(xproto::AtomEnum::CARDINAL),
+            xproto::PropMode::REPLACE,
+            &[time as Cardinal],
+        ) {
+            cookie.ignore_error();
+        }
+    }
 }
