@@ -2,9 +2,10 @@
 
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
+use std::mem::MaybeUninit;
 use std::os::raw::c_void;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{fmt, ptr};
 
 use dispatch2::MainThreadBound;
@@ -15,7 +16,7 @@ use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, CGRect, CGSize,
     kCFRunLoopCommonModes,
 };
-use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
+use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIEvent, UIView, UIWindow};
 use winit_common::core_foundation::EventLoopProxy;
 use winit_common::event_handler::EventHandler;
 use winit_core::application::ApplicationHandler;
@@ -65,6 +66,65 @@ impl EventWrapper {
     }
 }
 
+#[derive(Debug)]
+struct PendingEvent {
+    event: EventWrapper,
+    timestamp: Option<Instant>,
+}
+
+struct InputClock {
+    uptime: f64,
+    instant: Instant,
+}
+
+impl InputClock {
+    fn new() -> Option<Self> {
+        // UIKit event timestamps and Rust's Apple Instant both use awake system uptime.
+        let mut uptime = MaybeUninit::<libc::timespec>::uninit();
+        // SAFETY: The pointer refers to writable storage for a timespec.
+        if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, uptime.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let instant = Instant::now();
+        // SAFETY: A successful clock_gettime initialized the timespec.
+        let uptime = unsafe { uptime.assume_init() };
+        let uptime = uptime.tv_sec as f64 + uptime.tv_nsec as f64 * 1e-9;
+        Some(Self { uptime, instant })
+    }
+
+    fn timestamp(&self, uptime: Option<f64>) -> Option<Instant> {
+        let offset = uptime? - self.uptime;
+        let delta = Duration::try_from_secs_f64(offset.abs()).ok()?;
+        if offset < 0.0 { self.instant.checked_sub(delta) } else { self.instant.checked_add(delta) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_timestamps_can_precede_or_follow_calibration() {
+        let instant = Instant::now();
+        let clock = InputClock { uptime: 10.0, instant };
+        let delta = Duration::from_millis(125);
+
+        assert_eq!(clock.timestamp(Some(9.875)), Some(instant - delta));
+        assert_eq!(clock.timestamp(Some(10.0)), Some(instant));
+        assert_eq!(clock.timestamp(Some(10.125)), Some(instant + delta));
+    }
+
+    #[test]
+    fn missing_or_invalid_input_timestamps_are_unavailable() {
+        let clock = InputClock { uptime: 10.0, instant: Instant::now() };
+
+        assert_eq!(clock.timestamp(None), None);
+        assert_eq!(clock.timestamp(Some(f64::NAN)), None);
+        assert_eq!(clock.timestamp(Some(f64::INFINITY)), None);
+        assert_eq!(clock.timestamp(Some(f64::MAX)), None);
+    }
+}
+
 // this is the state machine for the app lifecycle
 #[derive(Clone, Copy, Debug)]
 #[must_use = "dropping `AppStateImpl` without inspecting it is probably a bug"]
@@ -82,7 +142,8 @@ pub(crate) struct AppState {
     control_flow: Cell<ControlFlow>,
     waker: EventLoopWaker,
     event_loop_proxy: Arc<EventLoopProxy>,
-    queued_events: Cell<Vec<EventWrapper>>,
+    queued_events: Cell<Vec<PendingEvent>>,
+    input_clock: Option<InputClock>,
     queued_gpu_redraws: Cell<HashSet<WindowId>>,
 }
 
@@ -106,7 +167,7 @@ static GLOBAL: MainThreadBound<OnceCell<AppState>> =
 impl AppState {
     pub(crate) fn setup_global(mtm: MainThreadMarker) -> bool {
         let event_loop_proxy = Arc::new(EventLoopProxy::new(mtm, move || {
-            get_handler(mtm).handle(|app| app.proxy_wake_up(&ActiveEventLoop { mtm }));
+            get_handler(mtm).handle(|app| app.proxy_wake_up(&ActiveEventLoop::new(mtm)));
         }));
         GLOBAL
             .get(mtm)
@@ -116,6 +177,7 @@ impl AppState {
                 waker: EventLoopWaker::new(CFRunLoop::main().unwrap()),
                 event_loop_proxy,
                 queued_events: Cell::new(Vec::new()),
+                input_clock: InputClock::new(),
                 queued_gpu_redraws: Cell::new(HashSet::new()),
             })
             .is_ok()
@@ -268,8 +330,8 @@ pub fn did_finish_launching(mtm: MainThreadMarker) {
     this.waker.start();
     this.did_finish_launching_transition();
 
-    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop { mtm }, StartCause::Init));
-    get_handler(mtm).handle(|app| app.can_create_surfaces(&ActiveEventLoop { mtm }));
+    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop::new(mtm), StartCause::Init));
+    get_handler(mtm).handle(|app| app.can_create_surfaces(&ActiveEventLoop::new(mtm)));
     handle_nonuser_events(mtm, []);
 }
 
@@ -281,7 +343,7 @@ pub fn handle_wakeup_transition(mtm: MainThreadMarker) {
         Some(cause) => cause,
     };
 
-    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop { mtm }, cause));
+    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop::new(mtm), cause));
     handle_nonuser_events(mtm, []);
 }
 
@@ -293,6 +355,22 @@ pub(crate) fn handle_nonuser_events<I: IntoIterator<Item = EventWrapper>>(
     mtm: MainThreadMarker,
     events: I,
 ) {
+    handle_events(mtm, events.into_iter().map(|event| PendingEvent { event, timestamp: None }));
+}
+
+pub(crate) fn handle_input_events(
+    mtm: MainThreadMarker,
+    source: Option<&UIEvent>,
+    events: impl IntoIterator<Item = EventWrapper>,
+) {
+    let timestamp = AppState::get(mtm)
+        .input_clock
+        .as_ref()
+        .and_then(|clock| clock.timestamp(source.map(UIEvent::timestamp)));
+    handle_events(mtm, events.into_iter().map(|event| PendingEvent { event, timestamp }));
+}
+
+fn handle_events(mtm: MainThreadMarker, events: impl IntoIterator<Item = PendingEvent>) {
     let this = AppState::get(mtm);
     if this.has_terminated() {
         return;
@@ -309,9 +387,9 @@ pub(crate) fn handle_nonuser_events<I: IntoIterator<Item = EventWrapper>>(
     let processing_redraws = matches!(this.state.get(), AppStateImpl::ProcessingRedraws { .. });
 
     for event in events {
-        if !processing_redraws && event.is_redraw() {
+        if !processing_redraws && event.event.is_redraw() {
             tracing::info!("processing `RedrawRequested` during the main event loop");
-        } else if processing_redraws && !event.is_redraw() {
+        } else if processing_redraws && !event.event.is_redraw() {
             tracing::warn!(
                 "processing non `RedrawRequested` event after the main event loop: {:#?}",
                 event
@@ -327,9 +405,9 @@ pub(crate) fn handle_nonuser_events<I: IntoIterator<Item = EventWrapper>>(
         }
 
         for event in queued_events {
-            if !processing_redraws && event.is_redraw() {
+            if !processing_redraws && event.event.is_redraw() {
                 tracing::info!("processing `RedrawRequested` during the main event loop");
-            } else if processing_redraws && !event.is_redraw() {
+            } else if processing_redraws && !event.event.is_redraw() {
                 tracing::warn!(
                     "processing non-`RedrawRequested` event after the main event loop: {:#?}",
                     event
@@ -408,7 +486,7 @@ pub fn handle_main_events_cleared(mtm: MainThreadMarker) {
         .map(|window_id| EventWrapper::Window { window_id, event: WindowEvent::RedrawRequested });
 
     handle_nonuser_events(mtm, redraw_events);
-    get_handler(mtm).handle(|app| app.about_to_wait(&ActiveEventLoop { mtm }));
+    get_handler(mtm).handle(|app| app.about_to_wait(&ActiveEventLoop::new(mtm)));
     handle_nonuser_events(mtm, []);
 }
 
@@ -417,17 +495,17 @@ pub fn handle_events_cleared(mtm: MainThreadMarker) {
 }
 
 pub(crate) fn handle_resumed(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.resumed(&ActiveEventLoop { mtm }));
+    get_handler(mtm).handle(|app| app.resumed(&ActiveEventLoop::new(mtm)));
     handle_nonuser_events(mtm, []);
 }
 
 pub(crate) fn handle_suspended(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.suspended(&ActiveEventLoop { mtm }));
+    get_handler(mtm).handle(|app| app.suspended(&ActiveEventLoop::new(mtm)));
     handle_nonuser_events(mtm, []);
 }
 
 pub(crate) fn handle_memory_warning(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.memory_warning(&ActiveEventLoop { mtm }));
+    get_handler(mtm).handle(|app| app.memory_warning(&ActiveEventLoop::new(mtm)));
     handle_nonuser_events(mtm, []);
 }
 
@@ -447,10 +525,12 @@ pub(crate) fn terminated(application: &UIApplication) {
     get_handler(mtm).terminate();
 }
 
-fn handle_wrapped_event(mtm: MainThreadMarker, event: EventWrapper) {
+fn handle_wrapped_event(mtm: MainThreadMarker, PendingEvent { event, timestamp }: PendingEvent) {
     match event {
-        EventWrapper::Window { window_id, event } => get_handler(mtm)
-            .handle(|app| app.window_event(&ActiveEventLoop { mtm }, window_id, event)),
+        EventWrapper::Window { window_id, event } => {
+            let event_loop = ActiveEventLoop { mtm, event_timestamp: timestamp };
+            get_handler(mtm).handle(|app| app.window_event(&event_loop, window_id, event));
+        },
         EventWrapper::ScaleFactorChanged(event) => handle_hidpi_proxy(mtm, event),
     }
 }
@@ -459,7 +539,7 @@ fn handle_hidpi_proxy(mtm: MainThreadMarker, event: ScaleFactorChanged) {
     let ScaleFactorChanged { suggested_size, scale_factor, view } = event;
     let new_surface_size = Arc::new(Mutex::new(suggested_size));
     get_handler(mtm).handle(|app| {
-        app.window_event(&ActiveEventLoop { mtm }, view.id(), WindowEvent::ScaleFactorChanged {
+        app.window_event(&ActiveEventLoop::new(mtm), view.id(), WindowEvent::ScaleFactorChanged {
             scale_factor,
             surface_size_writer: SurfaceSizeWriter::new(Arc::downgrade(&new_surface_size)),
         });

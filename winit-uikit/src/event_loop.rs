@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -35,9 +36,20 @@ use crate::{app_state, monitor};
 #[derive(Debug)]
 pub struct ActiveEventLoop {
     pub(super) mtm: MainThreadMarker,
+    pub(super) event_timestamp: Option<Instant>,
+}
+
+impl ActiveEventLoop {
+    pub(super) fn new(mtm: MainThreadMarker) -> Self {
+        Self { mtm, event_timestamp: None }
+    }
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.event_timestamp
+    }
+
     fn create_proxy(&self) -> CoreEventLoopProxy {
         CoreEventLoopProxy::new(AppState::get(self.mtm).event_loop_proxy().clone())
     }
@@ -296,7 +308,7 @@ impl EventLoop {
 
         Ok(EventLoop {
             mtm,
-            window_target: ActiveEventLoop { mtm },
+            window_target: ActiveEventLoop::new(mtm),
             _did_finish_launching_observer,
             _did_become_active_observer,
             _will_resign_active_observer,
