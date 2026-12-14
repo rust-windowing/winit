@@ -533,7 +533,12 @@ impl OutputHandler for WinitState {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
-        self.monitors.lock().unwrap().push(MonitorHandle::new(output));
+        // The outputs bound when the state was created are already in the list.
+        let mut monitors = self.monitors.lock().unwrap();
+        let new = MonitorHandle::new(output);
+        if !monitors.contains(&new) {
+            monitors.push(new);
+        }
     }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, updated: WlOutput) {
