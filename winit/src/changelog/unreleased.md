@@ -41,7 +41,7 @@ changelog entry.
 ### Added
 
 - Add `ActiveEventLoop::event_timestamp()` for input events, implemented on
-  Windows, macOS, X11, Wayland, and Android.
+  Windows, macOS, X11, Wayland, Android, and Web.
 
 ### Changed
 

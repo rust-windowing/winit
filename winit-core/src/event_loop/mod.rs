@@ -176,6 +176,7 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///   dispatched by Winit. This has millisecond units and can be coarse.
     /// - **Android:** Motion and key event times.
     /// - **macOS:** AppKit event timestamps.
+    /// - **Web:** DOM event timestamps for keyboard, pointer (including touch), and wheel input.
     /// - **X11 and Wayland:** Server time, anchored to the arrival of the first timestamped input
     ///   event. Wayland relative motion has its own clock. Intervals within one clock are more
     ///   reliable than absolute latency estimates.

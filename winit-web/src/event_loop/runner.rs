@@ -48,7 +48,9 @@ struct Execution {
     exit: Cell<bool>,
     runner: RefCell<RunnerEnum>,
     suspended: Cell<bool>,
-    events: RefCell<VecDeque<Event>>,
+    events: RefCell<VecDeque<(Event, Option<Instant>)>>,
+    timestamp_origin: Option<Instant>,
+    event_timestamp: Cell<Option<Instant>>,
     id: Cell<usize>,
     window: web_sys::Window,
     navigator: Navigator,
@@ -172,6 +174,12 @@ impl Shared {
         let navigator = window.navigator();
         #[allow(clippy::disallowed_methods)]
         let document = window.document().expect("Failed to obtain document");
+        // Anchor the Window's time origin in web-time's clock, which also works when
+        // web-time includes the time origin in Instant::now() for atomics builds.
+        let timestamp_origin = window.performance().and_then(|performance| {
+            let elapsed = duration_from_dom_timestamp(performance.now())?;
+            Instant::now().checked_sub(elapsed)
+        });
 
         Shared(Rc::<Execution>::new_cyclic(|weak| {
             let proxy_spawner = EventLoopProxy::new(main_thread, WeakShared(weak.clone()));
@@ -195,6 +203,8 @@ impl Shared {
                 runner: RefCell::new(RunnerEnum::Pending),
                 suspended: Cell::new(false),
                 events: RefCell::new(VecDeque::new()),
+                timestamp_origin,
+                event_timestamp: Cell::new(None),
                 window,
                 navigator,
                 document,
@@ -325,7 +335,7 @@ impl Shared {
                         ElementState::Released
                     };
 
-                    runner.send_event(Event::DeviceEvent {
+                    runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                         device_id,
                         event: DeviceEvent::Button { button: button.into(), state },
                     });
@@ -335,14 +345,17 @@ impl Shared {
 
                 // pointer move event
                 let mut delta = backend::event::MouseDelta::init(&navigator, &event);
-                runner.send_events(backend::event::pointer_move_event(event).map(
+                runner.send_timestamped_events(backend::event::pointer_move_event(event).map(
                     |event: web_sys::PointerEvent| {
                         let delta = delta.delta(&event).to_physical(backend::scale_factor(&window));
 
-                        Event::DeviceEvent {
-                            device_id,
-                            event: DeviceEvent::PointerMotion { delta: (delta.x, delta.y) },
-                        }
+                        (
+                            Event::DeviceEvent {
+                                device_id,
+                                event: DeviceEvent::PointerMotion { delta: (delta.x, delta.y) },
+                            },
+                            runner.dom_timestamp(event.time_stamp()),
+                        )
                     },
                 ));
             }),
@@ -358,7 +371,7 @@ impl Shared {
                 }
 
                 if let Some(delta) = backend::event::mouse_scroll_delta(&window, &event) {
-                    runner.send_event(Event::DeviceEvent {
+                    runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                         device_id: None,
                         event: DeviceEvent::MouseWheel { delta },
                     });
@@ -375,7 +388,7 @@ impl Shared {
                 }
 
                 let button = backend::event::raw_button(&event).expect("no pointer button pressed");
-                runner.send_event(Event::DeviceEvent {
+                runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                     device_id: event::mkdid(event.pointer_id()),
                     event: DeviceEvent::Button {
                         button: button.into(),
@@ -394,7 +407,7 @@ impl Shared {
                 }
 
                 let button = backend::event::raw_button(&event).expect("no pointer button pressed");
-                runner.send_event(Event::DeviceEvent {
+                runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                     device_id: event::mkdid(event.pointer_id()),
                     event: DeviceEvent::Button {
                         button: button.into(),
@@ -412,7 +425,7 @@ impl Shared {
                     return;
                 }
 
-                runner.send_event(Event::DeviceEvent {
+                runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                     device_id: None,
                     event: DeviceEvent::Key(RawKeyEvent {
                         physical_key: backend::event::key_code(&event),
@@ -430,7 +443,7 @@ impl Shared {
                     return;
                 }
 
-                runner.send_event(Event::DeviceEvent {
+                runner.send_event_at(event.time_stamp(), Event::DeviceEvent {
                     device_id: None,
                     event: DeviceEvent::Key(RawKeyEvent {
                         physical_key: backend::event::key_code(&event),
@@ -511,6 +524,23 @@ impl Shared {
         self.send_events(iter::once(event));
     }
 
+    fn send_event_at(&self, timestamp: f64, event: Event) {
+        self.send_events_at(timestamp, iter::once(event));
+    }
+
+    pub(crate) fn send_events_at(&self, timestamp: f64, events: impl IntoIterator<Item = Event>) {
+        let timestamp = self.dom_timestamp(timestamp);
+        self.send_timestamped_events(events.into_iter().map(|event| (event, timestamp)));
+    }
+
+    pub(crate) fn dom_timestamp(&self, timestamp: f64) -> Option<Instant> {
+        self.0.timestamp_origin?.checked_add(duration_from_dom_timestamp(timestamp)?)
+    }
+
+    pub(crate) fn event_timestamp(&self) -> Option<Instant> {
+        self.0.event_timestamp.get()
+    }
+
     // Add a user event to the event loop runner.
     //
     // This will schedule the event loop to wake up instead of waking it up immediately if its not
@@ -549,6 +579,13 @@ impl Shared {
     //
     // It will determine if the event should be immediately sent to the user or buffered for later
     pub(crate) fn send_events(&self, events: impl IntoIterator<Item = Event>) {
+        self.send_timestamped_events(events.into_iter().map(|event| (event, None)));
+    }
+
+    pub(crate) fn send_timestamped_events(
+        &self,
+        events: impl IntoIterator<Item = (Event, Option<Instant>)>,
+    ) {
         // If the event loop is closed, it should discard any new events
         if self.is_closed() {
             return;
@@ -590,9 +627,9 @@ impl Shared {
         };
         // Take the start event, then the events provided to this function, and run an iteration of
         // the event loop
-        let start_event = Event::NewEvents(start_cause);
+        let start_event = (Event::NewEvents(start_cause), None);
         let events = iter::once(start_event).chain(events);
-        self.run_until_cleared(events);
+        self.run_until_cleared_at(events);
     }
 
     // Process the destroy-pending windows. This should only be called from
@@ -613,8 +650,12 @@ impl Shared {
     //
     // This will also process any events that have been queued or that are queued during processing
     fn run_until_cleared(&self, events: impl Iterator<Item = Event>) {
-        for event in events {
-            self.handle_event(event);
+        self.run_until_cleared_at(events.map(|event| (event, None)));
+    }
+
+    fn run_until_cleared_at(&self, events: impl Iterator<Item = (Event, Option<Instant>)>) {
+        for (event, timestamp) in events {
+            self.handle_event_at(event, timestamp);
         }
         self.process_destroy_pending_windows();
 
@@ -651,16 +692,22 @@ impl Shared {
     //
     // It should only ever be called from `run_until_cleared`.
     fn handle_event(&self, event: Event) {
+        self.handle_event_at(event, None);
+    }
+
+    fn handle_event_at(&self, event: Event, timestamp: Option<Instant>) {
         if self.is_closed() {
             self.exit();
         }
         match *self.0.runner.borrow_mut() {
             RunnerEnum::Running(ref mut runner) => {
+                self.0.event_timestamp.set(timestamp);
                 runner.handle_single_event(self, event);
+                self.0.event_timestamp.set(None);
             },
             // If an event is being handled without a runner somehow, add it to the event queue so
             // it will eventually be processed
-            RunnerEnum::Pending => self.0.events.borrow_mut().push_back(event),
+            RunnerEnum::Pending => self.0.events.borrow_mut().push_back((event, timestamp)),
             // If the Runner has been destroyed, there is nothing to do.
             RunnerEnum::Destroyed => return,
             // This function should never be called if we are still waiting for something.
@@ -687,12 +734,12 @@ impl Shared {
                 let mut events = self.0.events.borrow_mut();
 
                 // Pre-fetch `UserEvent`s to avoid having to wait until the next event loop cycle.
-                events.extend(self.0.event_loop_proxy.take().then_some(Event::UserWakeUp));
+                events.extend(self.0.event_loop_proxy.take().then_some((Event::UserWakeUp, None)));
 
                 events.pop_front()
             };
-            if let Some(event) = event {
-                self.handle_event(event);
+            if let Some((event, timestamp)) = event {
+                self.handle_event_at(event, timestamp);
             }
         }
     }
@@ -854,6 +901,13 @@ impl Shared {
     }
 }
 
+fn duration_from_dom_timestamp(timestamp: f64) -> Option<Duration> {
+    if timestamp < 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(timestamp / 1000.0).ok()
+}
+
 #[derive(Clone, Debug)]
 pub struct WeakShared(Weak<Execution>);
 
@@ -874,4 +928,99 @@ pub(crate) enum Event {
     Resumed,
     AboutToWait,
     UserWakeUp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dom_timestamp_keeps_submillisecond_precision() {
+        assert_eq!(duration_from_dom_timestamp(1234.567), Some(Duration::from_micros(1_234_567)));
+        assert_eq!(duration_from_dom_timestamp(0.0), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn invalid_dom_timestamps_are_unavailable() {
+        for timestamp in [-1.0, f64::NAN, f64::NEG_INFINITY, f64::INFINITY, f64::MAX] {
+            assert_eq!(duration_from_dom_timestamp(timestamp), None);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    mod browser {
+        use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+        use winit_core::event_loop::ActiveEventLoop as CoreActiveEventLoop;
+
+        use super::*;
+
+        wasm_bindgen_test_configure!(run_in_browser);
+
+        #[wasm_bindgen_test]
+        fn queued_input_timestamps_are_scoped_to_callbacks() {
+            struct App(Rc<RefCell<Vec<Option<Instant>>>>);
+
+            impl ApplicationHandler for App {
+                fn new_events(&mut self, event_loop: &dyn CoreActiveEventLoop, _: StartCause) {
+                    self.0.borrow_mut().push(event_loop.event_timestamp());
+                }
+
+                fn can_create_surfaces(&mut self, _: &dyn CoreActiveEventLoop) {}
+
+                fn window_event(
+                    &mut self,
+                    event_loop: &dyn CoreActiveEventLoop,
+                    _: WindowId,
+                    _: WindowEvent,
+                ) {
+                    self.0.borrow_mut().push(event_loop.event_timestamp());
+                }
+
+                fn device_event(
+                    &mut self,
+                    event_loop: &dyn CoreActiveEventLoop,
+                    _: Option<DeviceId>,
+                    _: DeviceEvent,
+                ) {
+                    self.0.borrow_mut().push(event_loop.event_timestamp());
+                }
+            }
+
+            let event_loop = ActiveEventLoop::new();
+            let runner = &event_loop.runner;
+            let first = web_sys::Event::new("pointermove").unwrap().time_stamp();
+            let second = first + 0.25;
+            let first_timestamp = runner.dom_timestamp(first).unwrap();
+            let second_timestamp = runner.dom_timestamp(second).unwrap();
+            assert_eq!(second_timestamp - first_timestamp, Duration::from_micros(250));
+
+            let window_id = WindowId::from_raw(1);
+            runner.send_event_at(first, Event::DeviceEvent {
+                device_id: None,
+                event: DeviceEvent::PointerMotion { delta: (1.0, 0.0) },
+            });
+            runner
+                .send_event(Event::WindowEvent { window_id, event: WindowEvent::RedrawRequested });
+            runner.send_events_at(second, [Event::WindowEvent {
+                window_id,
+                event: WindowEvent::ModifiersChanged(Default::default()),
+            }]);
+            assert_eq!(event_loop.event_timestamp(), None);
+
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            *runner.0.runner.borrow_mut() = RunnerEnum::Running(Runner::new(
+                Box::new(App(observed.clone())),
+                event_loop.clone(),
+            ));
+            runner.handle_event(Event::NewEvents(StartCause::Init));
+            assert_eq!(*observed.borrow(), [
+                None,
+                Some(first_timestamp),
+                None,
+                Some(second_timestamp)
+            ]);
+            assert_eq!(event_loop.event_timestamp(), None);
+            *runner.0.runner.borrow_mut() = RunnerEnum::Pending;
+        }
+    }
 }

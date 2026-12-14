@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use web_sys::Element;
+use web_time::Instant;
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
 use winit_core::error::{CreateWindowError, CustomCursorError, NotSupportedError};
@@ -124,7 +125,13 @@ impl ActiveEventLoop {
         let runner = self.runner.clone();
         let modifiers = self.modifiers.clone();
         canvas.on_keyboard_press(
-            move |physical_key, logical_key, text, location, repeat, active_modifiers| {
+            move |timestamp,
+                  physical_key,
+                  logical_key,
+                  text,
+                  location,
+                  repeat,
+                  active_modifiers| {
                 let modifiers_changed = (modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
                     Event::WindowEvent {
@@ -133,7 +140,8 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(
+                runner.send_events_at(
+                    timestamp,
                     iter::once(Event::WindowEvent {
                         window_id,
                         event: WindowEvent::KeyboardInput {
@@ -159,7 +167,13 @@ impl ActiveEventLoop {
         let runner = self.runner.clone();
         let modifiers = self.modifiers.clone();
         canvas.on_keyboard_release(
-            move |physical_key, logical_key, text, location, repeat, active_modifiers| {
+            move |timestamp,
+                  physical_key,
+                  logical_key,
+                  text,
+                  location,
+                  repeat,
+                  active_modifiers| {
                 let modifiers_changed = (modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
                     Event::WindowEvent {
@@ -168,7 +182,8 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(
+                runner.send_events_at(
+                    timestamp,
                     iter::once(Event::WindowEvent {
                         window_id,
                         event: WindowEvent::KeyboardInput {
@@ -197,7 +212,7 @@ impl ActiveEventLoop {
             let has_focus = has_focus.clone();
             let modifiers = self.modifiers.clone();
 
-            move |active_modifiers, device_id, primary, position, kind| {
+            move |timestamp, active_modifiers, device_id, primary, position, kind| {
                 let focus = (has_focus.get() && modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
                     Event::WindowEvent {
@@ -206,15 +221,18 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(focus.into_iter().chain(iter::once(Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::PointerLeft {
-                        device_id,
-                        primary,
-                        position: Some(position),
-                        kind,
-                    },
-                })))
+                runner.send_events_at(
+                    timestamp,
+                    focus.into_iter().chain(iter::once(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::PointerLeft {
+                            device_id,
+                            primary,
+                            position: Some(position),
+                            kind,
+                        },
+                    })),
+                )
             }
         });
 
@@ -223,7 +241,7 @@ impl ActiveEventLoop {
             let has_focus = has_focus.clone();
             let modifiers = self.modifiers.clone();
 
-            move |active_modifiers, device_id, primary, position, kind| {
+            move |timestamp, active_modifiers, device_id, primary, position, kind| {
                 let focus = (has_focus.get() && modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
                     Event::WindowEvent {
@@ -232,10 +250,13 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(focus.into_iter().chain(iter::once(Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::PointerEntered { device_id, primary, position, kind },
-                })))
+                runner.send_events_at(
+                    timestamp,
+                    focus.into_iter().chain(iter::once(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::PointerEntered { device_id, primary, position, kind },
+                    })),
+                )
             }
         });
 
@@ -246,8 +267,9 @@ impl ActiveEventLoop {
                 let modifiers = self.modifiers.clone();
 
                 move |device_id, events| {
-                    runner.send_events(events.flat_map(
-                        |(active_modifiers, primary, position, source)| {
+                    runner.send_timestamped_events(events.flat_map(
+                        |(timestamp, active_modifiers, primary, position, source)| {
+                            let timestamp = runner.dom_timestamp(timestamp);
                             let modifiers = (has_focus.get()
                                 && modifiers.get() != active_modifiers)
                                 .then(|| {
@@ -260,15 +282,18 @@ impl ActiveEventLoop {
                                     }
                                 });
 
-                            modifiers.into_iter().chain(iter::once(Event::WindowEvent {
-                                window_id,
-                                event: WindowEvent::PointerMoved {
-                                    device_id,
-                                    primary,
-                                    position,
-                                    source,
-                                },
-                            }))
+                            modifiers
+                                .into_iter()
+                                .chain(iter::once(Event::WindowEvent {
+                                    window_id,
+                                    event: WindowEvent::PointerMoved {
+                                        device_id,
+                                        primary,
+                                        position,
+                                        source,
+                                    },
+                                }))
+                                .map(move |event| (event, timestamp))
                         },
                     ));
                 }
@@ -278,7 +303,7 @@ impl ActiveEventLoop {
                 let has_focus = has_focus.clone();
                 let modifiers = self.modifiers.clone();
 
-                move |active_modifiers, device_id, primary, position, state, button| {
+                move |timestamp, active_modifiers, device_id, primary, position, state, button| {
                     let modifiers =
                         (has_focus.get() && modifiers.get() != active_modifiers).then(|| {
                             modifiers.set(active_modifiers);
@@ -288,17 +313,20 @@ impl ActiveEventLoop {
                             }
                         });
 
-                    runner.send_events(modifiers.into_iter().chain([Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::PointerButton {
-                            device_id,
-                            primary,
-                            state,
-                            position,
-                            button,
-                            is_macos_activation_click: false,
-                        },
-                    }]));
+                    runner.send_events_at(
+                        timestamp,
+                        modifiers.into_iter().chain([Event::WindowEvent {
+                            window_id,
+                            event: WindowEvent::PointerButton {
+                                device_id,
+                                primary,
+                                state,
+                                position,
+                                button,
+                                is_macos_activation_click: false,
+                            },
+                        }]),
+                    );
                 }
             },
         );
@@ -307,7 +335,7 @@ impl ActiveEventLoop {
             let runner = self.runner.clone();
             let modifiers = self.modifiers.clone();
 
-            move |active_modifiers, device_id, primary, position, button| {
+            move |timestamp, active_modifiers, device_id, primary, position, button| {
                 let modifiers = (modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
                     Event::WindowEvent {
@@ -316,17 +344,20 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(modifiers.into_iter().chain(iter::once(Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::PointerButton {
-                        device_id,
-                        primary,
-                        state: ElementState::Pressed,
-                        position,
-                        button,
-                        is_macos_activation_click: false,
-                    },
-                })));
+                runner.send_events_at(
+                    timestamp,
+                    modifiers.into_iter().chain(iter::once(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::PointerButton {
+                            device_id,
+                            primary,
+                            state: ElementState::Pressed,
+                            position,
+                            button,
+                            is_macos_activation_click: false,
+                        },
+                    })),
+                );
             }
         });
 
@@ -335,7 +366,7 @@ impl ActiveEventLoop {
             let has_focus = has_focus.clone();
             let modifiers = self.modifiers.clone();
 
-            move |active_modifiers, device_id, primary, position, button| {
+            move |timestamp, active_modifiers, device_id, primary, position, button| {
                 let modifiers =
                     (has_focus.get() && modifiers.get() != active_modifiers).then(|| {
                         modifiers.set(active_modifiers);
@@ -345,23 +376,26 @@ impl ActiveEventLoop {
                         }
                     });
 
-                runner.send_events(modifiers.into_iter().chain(iter::once(Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::PointerButton {
-                        device_id,
-                        primary,
-                        state: ElementState::Released,
-                        position,
-                        button,
-                        is_macos_activation_click: false,
-                    },
-                })));
+                runner.send_events_at(
+                    timestamp,
+                    modifiers.into_iter().chain(iter::once(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::PointerButton {
+                            device_id,
+                            primary,
+                            state: ElementState::Released,
+                            position,
+                            button,
+                            is_macos_activation_click: false,
+                        },
+                    })),
+                );
             }
         });
 
         let runner = self.runner.clone();
         let modifiers = self.modifiers.clone();
-        canvas.on_mouse_wheel(move |delta, active_modifiers| {
+        canvas.on_mouse_wheel(move |timestamp, delta, active_modifiers| {
             let modifiers_changed =
                 (has_focus.get() && modifiers.get() != active_modifiers).then(|| {
                     modifiers.set(active_modifiers);
@@ -371,8 +405,9 @@ impl ActiveEventLoop {
                     }
                 });
 
-            runner.send_events(modifiers_changed.into_iter().chain(iter::once(
-                Event::WindowEvent {
+            runner.send_events_at(
+                timestamp,
+                modifiers_changed.into_iter().chain(iter::once(Event::WindowEvent {
                     window_id,
                     event: WindowEvent::MouseWheel {
                         device_id: None,
@@ -380,8 +415,8 @@ impl ActiveEventLoop {
                         phase: TouchPhase::Moved,
                         source: ScrollSource::Unknown,
                     },
-                },
-            )));
+                })),
+            );
         });
 
         let runner = self.runner.clone();
@@ -486,6 +521,10 @@ impl ActiveEventLoop {
 }
 
 impl RootActiveEventLoop for ActiveEventLoop {
+    fn event_timestamp(&self) -> Option<Instant> {
+        self.runner.event_timestamp()
+    }
+
     fn create_proxy(&self) -> RootEventLoopProxy {
         let event_loop_proxy = self.event_loop_proxy();
         RootEventLoopProxy::new(event_loop_proxy)
