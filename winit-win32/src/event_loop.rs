@@ -2681,6 +2681,11 @@ unsafe extern "system" fn thread_event_target_callback(
     // the closure to catch_unwind directly so that the match body indentation wouldn't change and
     // the git blame and history would be preserved.
     let callback = || match msg {
+        // This window is visible and unowned, so a program that closes an app by sending `WM_CLOSE`
+        // to its top-level windows sends it here too. `DefWindowProcW` would destroy it, and
+        // messages sent to it, like proxy wake-ups, would be lost. `EventLoop::drop` destroys it
+        // with `DestroyWindow`, which doesn't go through `WM_CLOSE`.
+        WM_CLOSE => 0,
         WM_NCDESTROY => {
             unsafe { util::set_window_long(window, GWL_USERDATA, 0) };
             userdata_removed = true;
