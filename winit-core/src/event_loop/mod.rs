@@ -176,12 +176,14 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///   dispatched by Winit. Touch and pen events use system timestamps for individual samples
     ///   when available, falling back to the message time. These clocks have millisecond units and
     ///   can be coarse.
-    /// - **Android:** Motion and key event times.
+    /// - **Android:** Motion and key event times. Historical movement samples are delivered before
+    ///   the current sample, each with its own event time.
     /// - **macOS:** AppKit event timestamps.
-    /// - **UIKit (iOS, tvOS, visionOS):** Each touch or Pencil sample uses its own
-    ///   `UITouch.timestamp`. Gesture recognizer and text input callbacks do not supply a
-    ///   timestamp.
-    /// - **Web:** DOM event timestamps for keyboard, pointer (including touch), and wheel input.
+    /// - **UIKit (iOS, tvOS, visionOS):** Each touch or Pencil sample, including coalesced
+    ///   movements, uses its own `UITouch.timestamp`. Gesture recognizer and text input callbacks
+    ///   do not supply a timestamp.
+    /// - **Web:** DOM event timestamps for keyboard, pointer (including coalesced movement
+    ///   samples), and wheel input.
     /// - **X11 and Wayland:** Server time calibrated against receipt, adjusted when a lower
     ///   delivery delay is observed. Events in the same batch share a clock offset to preserve
     ///   their native intervals. Wayland relative motion has its own clock. X11 input with a zero
