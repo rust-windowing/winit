@@ -43,7 +43,6 @@ mod proxy;
 pub mod sink;
 
 use proxy::EventLoopProxy;
-use sink::EventSink;
 pub use winit_core::event_loop::EventLoopProxy as CoreEventLoopProxy;
 
 use super::WindowId;
@@ -65,7 +64,7 @@ pub struct EventLoop {
     /// Has `run` or `run_on_demand` been called or a call to `pump_events` that starts the loop
     loop_running: bool,
 
-    buffer_sink: EventSink,
+    buffer_sink: Vec<(Event, Option<Instant>)>,
     compositor_updates: Vec<WindowCompositorUpdate>,
     window_ids: Vec<WindowId>,
 
@@ -166,7 +165,7 @@ impl EventLoop {
         let event_loop = Self {
             loop_running: false,
             compositor_updates: Vec::new(),
-            buffer_sink: EventSink::default(),
+            buffer_sink: Vec::new(),
             window_ids: Vec::new(),
             handle,
             wayland_dispatcher,
@@ -250,8 +249,12 @@ impl EventLoop {
         self.single_iteration(app, cause);
     }
 
-    fn dispatch_events(&mut self, app: &mut dyn ApplicationHandler, buffer_sink: &mut EventSink) {
-        for (event, timestamp) in buffer_sink.drain() {
+    fn dispatch_events(
+        &mut self,
+        app: &mut dyn ApplicationHandler,
+        buffer_sink: &mut Vec<(Event, Option<Instant>)>,
+    ) {
+        for (event, timestamp) in buffer_sink.drain(..) {
             self.active_event_loop.event_timestamp.set(timestamp);
             match event {
                 Event::WindowEvent { window_id, event } => {
@@ -381,13 +384,13 @@ impl EventLoop {
 
         // Push the events directly from the window.
         self.with_state(|state| {
-            buffer_sink.append(&mut state.window_events_sink.lock().unwrap());
+            buffer_sink.extend(state.window_events_sink.lock().unwrap().drain());
         });
         self.dispatch_events(app, &mut buffer_sink);
 
         // Handle non-synthetic events.
         self.with_state(|state| {
-            buffer_sink.append(&mut state.events_sink);
+            buffer_sink.extend(state.events_sink.drain());
         });
         self.dispatch_events(app, &mut buffer_sink);
 

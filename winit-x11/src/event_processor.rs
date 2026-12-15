@@ -4,8 +4,10 @@ use std::mem::MaybeUninit;
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use dpi::{PhysicalPosition, PhysicalSize};
+use winit_common::timestamp::MillisClock;
 use winit_common::xkb::{self, Context, XkbState};
 use winit_core::application::ApplicationHandler;
 use winit_core::event::{
@@ -52,8 +54,62 @@ pub const MAX_MOD_REPLAY_LEN: usize = 32;
 /// The X11 documentation states: "Keycodes lie in the inclusive range `[8, 255]`".
 const KEYCODE_OFFSET: u8 = 8;
 
+struct QueuedEvent {
+    event: XEvent,
+    cookie: Option<GenericEventCookie>,
+    input_time: Option<u32>,
+}
+
+fn input_time(event: &XEvent, xi: Option<&xinput2::XIEvent>) -> Option<u32> {
+    let time = match event.get_type() {
+        xlib::KeyPress | xlib::KeyRelease => {
+            let key: &XKeyEvent = event.as_ref();
+            // XIM may fabricate keycode-zero events for text commits.
+            if key.keycode == 0 || key.send_event != 0 {
+                return None;
+            }
+            key.time
+        },
+        xlib::GenericEvent => {
+            let input = xi?;
+            if input.send_event != 0 {
+                return None;
+            }
+            match input.evtype {
+                xinput2::XI_ButtonPress..=xinput2::XI_Leave
+                | xinput2::XI_RawKeyPress..=xinput2::XI_TouchEnd => input.time,
+                _ => return None,
+            }
+        },
+        _ => return None,
+    } as u32;
+    (time != CURRENT_TIME).then_some(time)
+}
+
+#[test]
+fn synthetic_input_does_not_supply_clock_samples() {
+    // SAFETY: XKeyEvent contains only integer fields and a raw pointer.
+    let mut key: XKeyEvent = unsafe { std::mem::zeroed() };
+    key.type_ = xlib::KeyPress;
+    key.time = 100;
+    assert_eq!(input_time(&XEvent { key }, None), None);
+    key.keycode = 42;
+    assert_eq!(input_time(&XEvent { key }, None), Some(100));
+    key.send_event = xlib::True;
+    assert_eq!(input_time(&XEvent { key }, None), None);
+
+    let event = XEvent { type_: xlib::GenericEvent };
+    let mut xi = xinput2::XIEvent { evtype: xinput2::XI_RawMotion, ..Default::default() };
+    assert_eq!(input_time(&event, Some(&xi)), None);
+    xi.time = 200;
+    assert_eq!(input_time(&event, Some(&xi)), Some(200));
+    xi.send_event = xlib::True;
+    assert_eq!(input_time(&event, Some(&xi)), None);
+}
+
 #[derive(Debug)]
 pub struct EventProcessor {
+    pub input_clock: Option<MillisClock>,
     pub ime_receiver: ImeReceiver,
     pub ime_event_receiver: ImeEventReceiver,
     pub randr_event_offset: u8,
@@ -84,8 +140,33 @@ pub struct EventProcessor {
 }
 
 impl EventProcessor {
-    pub(crate) fn process_event(&mut self, xev: &mut XEvent, app: &mut dyn ApplicationHandler) {
-        self.process_xevent(xev, app);
+    pub(crate) fn drain_events(&mut self, app: &mut dyn ApplicationHandler) {
+        let mut tail = Vec::new();
+        while let Some(first) = self.poll_one_event() {
+            // Snapshot the queue length so continuous input cannot starve callbacks.
+            // Keep the common single-event case allocation-free.
+            let pending = self.pending();
+            let received = Instant::now();
+            tail.extend((0..pending).map_while(|_| self.poll_one_event()));
+            for time in std::iter::once(&first).chain(&tail).filter_map(|event| event.input_time) {
+                self.input_clock
+                    .get_or_insert_with(|| MillisClock::new(time, received))
+                    .timestamp(time, received);
+            }
+
+            // Use the tightest offset for every sample, including the first in the batch.
+            for event in std::iter::once(first).chain(tail.drain(..)) {
+                let timestamp = event
+                    .input_time
+                    .and_then(|time| self.input_clock.as_ref()?.project(time, received));
+                self.target.event_timestamp.set(timestamp);
+                self.process_event(event, app);
+            }
+        }
+    }
+
+    fn process_event(&mut self, mut event: QueuedEvent, app: &mut dyn ApplicationHandler) {
+        self.process_xevent(&mut event.event, event.cookie, app);
         self.target.event_timestamp.set(None);
 
         // Handle IME requests.
@@ -148,7 +229,12 @@ impl EventProcessor {
         }
     }
 
-    fn process_xevent(&mut self, xev: &mut XEvent, app: &mut dyn ApplicationHandler) {
+    fn process_xevent(
+        &mut self,
+        xev: &mut XEvent,
+        cookie: Option<GenericEventCookie>,
+        app: &mut dyn ApplicationHandler,
+    ) {
         let event_type = xev.get_type();
 
         // If we have IME disabled, don't try to `filter_event`, since only IME can consume them
@@ -208,11 +294,7 @@ impl EventProcessor {
                 self.xinput_key_input(xev.as_mut(), state, app);
             },
             xlib::GenericEvent => {
-                let xev: GenericEventCookie =
-                    match GenericEventCookie::from_event(self.target.xconn.clone(), *xev) {
-                        Some(xev) if xev.extension() == self.xi2ext.major_opcode => xev,
-                        _ => return,
-                    };
+                let Some(xev) = cookie else { return };
 
                 let evtype = xev.evtype();
 
@@ -303,14 +385,11 @@ impl EventProcessor {
         }
     }
 
-    pub fn poll(&self) -> bool {
-        unsafe { (self.target.xconn.xlib.XPending)(self.target.xconn.display) != 0 }
+    pub fn pending(&self) -> c_int {
+        unsafe { (self.target.xconn.xlib.XPending)(self.target.xconn.display) }
     }
 
-    pub fn poll_one_event<'a>(
-        &mut self,
-        event_ptr: &'a mut MaybeUninit<XEvent>,
-    ) -> Option<&'a mut XEvent> {
+    fn poll_one_event(&self) -> Option<QueuedEvent> {
         // This function is used to poll and remove a single event
         // from the Xlib event queue in a non-blocking, atomic way.
         // XCheckIfEvent is non-blocking and removes events from queue.
@@ -325,6 +404,7 @@ impl EventProcessor {
             1
         }
 
+        let mut event_ptr = MaybeUninit::uninit();
         let event_initialized = unsafe {
             (self.target.xconn.xlib.XCheckIfEvent)(
                 self.target.xconn.display,
@@ -334,7 +414,22 @@ impl EventProcessor {
             ) != 0
         };
 
-        event_initialized.then(|| unsafe { event_ptr.assume_init_mut() })
+        if !event_initialized {
+            return None;
+        }
+        let event = unsafe { event_ptr.assume_init() };
+        // Claim the cookie before the next Xlib queue read can discard its data.
+        let cookie = if event.get_type() == xlib::GenericEvent {
+            GenericEventCookie::from_event(self.target.xconn.clone(), event)
+                .filter(|cookie| cookie.extension() == self.xi2ext.major_opcode)
+        } else {
+            None
+        };
+        // SAFETY: The extension check above restricts cookies to XInput2, whose events
+        // all start with the XIEvent header.
+        let xi = cookie.as_ref().map(|cookie| unsafe { cookie.as_event() });
+        let input_time = input_time(&event, xi);
+        Some(QueuedEvent { event, cookie, input_time })
     }
 
     pub fn init_device(&self, device: xinput::DeviceId) {
@@ -1103,8 +1198,8 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target
-            .set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0 || xev.keycode == 0);
+        // Keep the connection's activation time independent of input clock calibration.
+        self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
         let window = match self.active_window {
             Some(window) => window,
@@ -1235,7 +1330,8 @@ impl EventProcessor {
         let window_id = mkwid(event.event as xproto::Window);
         let device_id = Some(mkdid(event.deviceid as xinput::DeviceId));
 
-        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
         let Some(DeviceType::Mouse) = self
             .devices
@@ -1325,7 +1421,8 @@ impl EventProcessor {
     }
 
     fn xinput2_mouse_motion(&self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
         let Some(DeviceType::Mouse) = self
             .devices
@@ -1410,7 +1507,8 @@ impl EventProcessor {
     }
 
     fn xinput2_mouse_enter(&self, event: &XIEnterEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
         let window = event.event as xproto::Window;
         let window_id = mkwid(window);
@@ -1450,7 +1548,8 @@ impl EventProcessor {
     fn xinput2_mouse_left(&self, event: &XILeaveEvent, app: &mut dyn ApplicationHandler) {
         let window = event.event as xproto::Window;
 
-        self.target.set_input_time(event.time as xproto::Timestamp, event.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
         // Leave, FocusIn, and FocusOut can be received by a window that's already
         // been destroyed, which the user presumably doesn't want to deal with.
@@ -1569,7 +1668,8 @@ impl EventProcessor {
     }
 
     fn xinput2_touch(&mut self, xev: &XIDeviceEvent, phase: i32, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
         let window = xev.event as xproto::Window;
         if self.window_exists(window) {
@@ -1651,7 +1751,8 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
         if xev.flags & xinput2::XIPointerEmulated == 0 {
             let event = DeviceEvent::Button { state, button: xev.detail as u32 };
@@ -1660,7 +1761,8 @@ impl EventProcessor {
     }
 
     fn xinput2_raw_mouse_motion(&self, xev: &XIRawEvent, app: &mut dyn ApplicationHandler) {
-        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
         let did = Some(mkdid(xev.deviceid as xinput::DeviceId));
         let mask =
@@ -1714,7 +1816,8 @@ impl EventProcessor {
         state: ElementState,
         app: &mut dyn ApplicationHandler,
     ) {
-        self.target.set_input_time(xev.time as xproto::Timestamp, xev.send_event != 0);
+        // Set the timestamp.
+        self.target.xconn.set_timestamp(xev.time as xproto::Timestamp);
 
         let device_id = Some(mkdid(xev.sourceid as xinput::DeviceId));
         let keycode = xev.detail as u32;

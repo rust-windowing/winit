@@ -1,4 +1,4 @@
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -16,7 +16,6 @@ use calloop::ping::Ping;
 use calloop::{EventLoop as Loop, Readiness};
 use libc::{LC_CTYPE, setlocale};
 use tracing::warn;
-use winit_common::timestamp::MillisClock;
 use winit_common::xkb::Context;
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
@@ -186,7 +185,6 @@ pub struct ActiveEventLoop {
     pub(crate) net_wm_sync_request: xproto::Atom,
     pub(crate) ime_sender: ImeSender,
     control_flow: Cell<ControlFlow>,
-    input_clock: OnceCell<MillisClock>,
     pub(crate) event_timestamp: Cell<Option<Instant>>,
     exit: Cell<Option<i32>>,
     pub(crate) root: xproto::Window,
@@ -381,7 +379,6 @@ impl EventLoop {
             data_transfer_state,
             root,
             control_flow: Cell::new(ControlFlow::default()),
-            input_clock: OnceCell::new(),
             event_timestamp: Cell::new(None),
             exit: Cell::new(None),
             windows: Default::default(),
@@ -407,6 +404,7 @@ impl EventLoop {
 
         let event_processor = EventProcessor {
             target: window_target,
+            input_clock: None,
             devices: Default::default(),
             randr_event_offset,
             ime_receiver,
@@ -467,7 +465,7 @@ impl EventLoop {
     }
 
     fn has_pending(&mut self) -> bool {
-        self.event_processor.poll()
+        self.event_processor.pending() != 0
             || self.state.proxy_wake_up
             || self.redraw_receiver.has_incoming()
     }
@@ -548,7 +546,7 @@ impl EventLoop {
         }
 
         // Process all pending events
-        self.drain_events(app);
+        self.event_processor.drain_events(app);
 
         // Empty activation tokens.
         while let Ok((window_id, serial)) = self.activation_receiver.try_recv() {
@@ -597,14 +595,6 @@ impl EventLoop {
 
         // This is always the last event we dispatch before poll again
         app.about_to_wait(&self.event_processor.target);
-    }
-
-    fn drain_events(&mut self, app: &mut dyn ApplicationHandler) {
-        let mut xev = MaybeUninit::uninit();
-
-        while let Some(xev) = self.event_processor.poll_one_event(&mut xev) {
-            self.event_processor.process_event(xev, app);
-        }
     }
 
     fn control_flow(&self) -> ControlFlow {
@@ -764,43 +754,7 @@ impl AsRawFd for EventLoop {
     }
 }
 
-fn input_timestamp(
-    clock: &OnceCell<MillisClock>,
-    time: u32,
-    synthetic: bool,
-    received: Instant,
-) -> Option<Instant> {
-    // XIM commits and SendEvent messages need not carry a server time.
-    // At wraparound, leave the ambiguous zero tick unstamped without
-    // disturbing the calibration for the next tick.
-    if synthetic || time == x11rb::CURRENT_TIME {
-        return None;
-    }
-    clock.get_or_init(|| MillisClock::new(time, received)).timestamp(time, received)
-}
-
-#[test]
-fn invalid_input_does_not_anchor_the_server_clock() {
-    let clock = OnceCell::new();
-    let start = Instant::now();
-    assert_eq!(input_timestamp(&clock, 0, false, start), None);
-    assert_eq!(input_timestamp(&clock, 100, true, start), None);
-    assert!(clock.get().is_none());
-    assert_eq!(input_timestamp(&clock, u32::MAX, false, start), Some(start));
-    let later = start + Duration::from_millis(20);
-    assert_eq!(input_timestamp(&clock, 0, false, later), None);
-    assert_eq!(input_timestamp(&clock, 1, false, later), Some(start + Duration::from_millis(2)));
-}
-
 impl ActiveEventLoop {
-    pub(crate) fn set_input_time(&self, time: u32, synthetic: bool) {
-        let timestamp = input_timestamp(&self.input_clock, time, synthetic, Instant::now());
-        if timestamp.is_some() {
-            self.xconn.set_timestamp(time);
-        }
-        self.event_timestamp.set(timestamp);
-    }
-
     /// Returns the `XConnection` of this events loop.
     #[inline]
     pub(crate) fn x_connection(&self) -> &Arc<XConnection> {

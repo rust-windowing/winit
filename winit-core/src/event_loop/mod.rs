@@ -183,8 +183,8 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///   timestamp.
     /// - **Web:** DOM event timestamps for keyboard, pointer (including touch), and wheel input.
     /// - **X11 and Wayland:** Server time calibrated against receipt, adjusted when a lower
-    ///   delivery delay is observed. Wayland relative motion has its own clock. Intervals within
-    ///   one clock are more reliable than absolute latency estimates. X11 input with a zero
+    ///   delivery delay is observed. Events in the same batch share a clock offset to preserve
+    ///   their native intervals. Wayland relative motion has its own clock. X11 input with a zero
     ///   timestamp or sent via `SendEvent` returns `None`.
     /// - **Redox (Orbital):** Returns `None` because `orbclient` input events carry no timestamp. A
     ///   single read can return multiple events, so Winit cannot infer the intervals between them

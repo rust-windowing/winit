@@ -69,9 +69,21 @@ impl MillisClock {
         Self { anchor: Cell::new((ticks, instant)) }
     }
 
+    /// Update the offset if this sample has a smaller delivery delay.
+    /// For queued input, observe the entire batch before calling `project`
+    /// so that all events use the same offset.
+    pub fn timestamp(&self, ticks: u32, received: Instant) -> Option<Instant> {
+        let mapped = self.project(ticks, received)?;
+        if mapped > received {
+            self.anchor.set((ticks, received));
+            return Some(received);
+        }
+        Some(mapped)
+    }
+
     /// Select the wrap period nearest to receipt, even after long periods without input.
     /// This assumes the event was generated within half a period (~24.9 days) of receipt.
-    pub fn timestamp(&self, ticks: u32, received: Instant) -> Option<Instant> {
+    pub fn project(&self, ticks: u32, received: Instant) -> Option<Instant> {
         let (origin, instant) = self.anchor.get();
         let elapsed = received.saturating_duration_since(instant).as_millis();
         let expected = origin.wrapping_add(elapsed as u32);
@@ -81,14 +93,7 @@ impl MillisClock {
         if millis < 0 {
             return instant.checked_sub(delta);
         }
-        let mapped = instant.checked_add(delta)?;
-        // A delayed first sample or coarse calibration can place events in the
-        // future. Correct the offset once, preserving later queued intervals.
-        if mapped > received {
-            self.anchor.set((ticks, received));
-            return Some(received);
-        }
-        Some(mapped)
+        instant.checked_add(delta)
     }
 }
 
@@ -129,6 +134,24 @@ mod tests {
         assert_eq!(clock.timestamp(200, start + ms(200)), Some(start + ms(200)));
         assert_eq!(clock.timestamp(210, start + ms(250)), Some(start + ms(210)));
         assert_eq!(clock.timestamp(205, start + ms(260)), Some(start + ms(205)));
+    }
+
+    #[test]
+    fn queued_batch_uses_one_offset_while_converging() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let received = start + ms(900);
+        for clock in [MillisClock::new(950, received), MillisClock::new(100, start + ms(150))] {
+            // An out-of-order sample at the end must not displace the tightest offset.
+            let ticks = [950, 960, 970, 955];
+            for time in ticks {
+                clock.timestamp(time, received);
+            }
+            assert_eq!(
+                ticks.map(|time| clock.project(time, received)),
+                [20, 10, 0, 15].map(|delay| Some(received - ms(delay))),
+            );
+        }
     }
 
     #[test]
