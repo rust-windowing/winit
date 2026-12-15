@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, ToolType};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -132,6 +132,80 @@ impl Default for PlatformSpecificEventLoopAttributes {
 
 // Android currently only supports one window
 const GLOBAL_WINDOW: WindowId = WindowId::from_raw(0);
+
+// All pointers in a MotionEvent share the same history indices. Visit one frame
+// at a time, even when consecutive frames have the same timestamp.
+fn for_each_frame<T>(
+    mut streams: impl Iterator<Item = impl Iterator<Item = T>>,
+    mut emit: impl FnMut(T),
+) {
+    let Some(first) = streams.next() else { return };
+    // The common single-pointer case needs no storage for additional streams.
+    let mut others: Vec<_> = streams.collect();
+    for sample in first {
+        emit(sample);
+        for stream in &mut others {
+            if let Some(sample) = stream.next() {
+                emit(sample);
+            }
+        }
+    }
+}
+
+fn pointer_moves(
+    motion: &android_activity::input::MotionEvent<'_>,
+    primary_pointer: Option<FingerId>,
+    emit: impl FnMut((i64, event::WindowEvent)),
+) {
+    let device_id = Some(DeviceId::from_raw(motion.device_id() as i64));
+    let pointers: Vec<_> = motion.pointers().filter(|p| p.tool_type() != ToolType::Mouse).collect();
+    let streams = pointers.iter().map(|pointer| {
+        let finger_id = FingerId::from_raw(pointer.pointer_id() as usize);
+        let tool = pointer.tool_type();
+        let history = pointer
+            .history()
+            .map(|sample| (sample.event_time(), sample.x(), sample.y(), sample.pressure()));
+        let current = (motion.event_time(), pointer.x(), pointer.y(), pointer.pressure());
+        history.chain(std::iter::once(current)).map(move |(time, x, y, pressure)| {
+            let source = match tool {
+                ToolType::Finger => event::PointerSource::Touch {
+                    finger_id,
+                    force: Some(Force::Normalized(pressure.into())),
+                },
+                _ => event::PointerSource::Unknown,
+            };
+            let event = event::WindowEvent::PointerMoved {
+                device_id,
+                primary: primary_pointer == Some(finger_id),
+                position: PhysicalPosition::new(x.into(), y.into()),
+                source,
+            };
+            (time, event)
+        })
+    });
+    for_each_frame(streams, emit);
+}
+
+#[test]
+fn move_history_precedes_current_samples_across_fingers() {
+    let streams = [1, 2].into_iter().map(|finger| {
+        [100, 104, 104].into_iter().enumerate().map(move |(frame, time)| (finger, frame, time))
+    });
+    let mut samples = Vec::new();
+    for_each_frame(streams, |sample| samples.push(sample));
+    assert_eq!(samples, [
+        (1, 0, 100),
+        (2, 0, 100),
+        (1, 1, 104),
+        (2, 1, 104),
+        (1, 2, 104),
+        (2, 2, 104),
+    ]);
+    let no_history = std::iter::once(std::iter::once(42));
+    let mut current = Vec::new();
+    for_each_frame(no_history, |sample| current.push(sample));
+    assert_eq!(current, [42]);
+}
 
 impl EventLoop {
     pub fn new(attributes: &PlatformSpecificEventLoopAttributes) -> Result<Self, EventLoopError> {
@@ -282,15 +356,6 @@ impl EventLoop {
         match android_app.input_events_iter() {
             Ok(mut input_iter) => loop {
                 let read_event = input_iter.next(|event| {
-                    self.window_target.event_timestamp = match event {
-                        InputEvent::MotionEvent(motion) => {
-                            self.window_target.input_timestamp(motion.event_time())
-                        },
-                        InputEvent::KeyEvent(key) => {
-                            self.window_target.input_timestamp(key.event_time())
-                        },
-                        _ => None,
-                    };
                     let status = self.handle_input_event(&android_app, event, app);
                     self.window_target.event_timestamp = None;
                     status
@@ -344,7 +409,15 @@ impl EventLoop {
     ) -> InputStatus {
         let mut input_status = InputStatus::Handled;
         match event {
+            InputEvent::MotionEvent(motion) if motion.action() == MotionAction::Move => {
+                pointer_moves(motion, self.primary_pointer, |(time, event)| {
+                    self.window_target.event_timestamp = self.window_target.input_timestamp(time);
+                    app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                });
+            },
             InputEvent::MotionEvent(motion_event) => {
+                self.window_target.event_timestamp =
+                    self.window_target.input_timestamp(motion_event.event_time());
                 let device_id = Some(DeviceId::from_raw(motion_event.device_id() as i64));
                 let action = motion_event.action();
 
@@ -357,9 +430,7 @@ impl EventLoop {
                     | MotionAction::PointerUp => Some(Box::new(std::iter::once(
                         motion_event.pointer_at_index(motion_event.pointer_index()),
                     ))),
-                    MotionAction::Move | MotionAction::Cancel => {
-                        Some(Box::new(motion_event.pointers()))
-                    },
+                    MotionAction::Cancel => Some(Box::new(motion_event.pointers())),
                     // TODO mouse events
                     _ => None,
                 };
@@ -411,23 +482,6 @@ impl EventLoop {
                             };
                             app.window_event(&self.window_target, GLOBAL_WINDOW, event);
                         },
-                        MotionAction::Move => {
-                            let primary = self.primary_pointer == Some(finger_id);
-                            let event = event::WindowEvent::PointerMoved {
-                                device_id,
-                                primary,
-                                position,
-                                source: match tool_type {
-                                    android_activity::input::ToolType::Finger => {
-                                        event::PointerSource::Touch { finger_id, force }
-                                    },
-                                    // TODO mouse events
-                                    android_activity::input::ToolType::Mouse => continue,
-                                    _ => event::PointerSource::Unknown,
-                                },
-                            };
-                            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
-                        },
                         MotionAction::Up | MotionAction::PointerUp | MotionAction::Cancel => {
                             let primary = action == MotionAction::Up
                                 || (action == MotionAction::Cancel
@@ -476,6 +530,8 @@ impl EventLoop {
                 }
             },
             InputEvent::KeyEvent(key) => {
+                self.window_target.event_timestamp =
+                    self.window_target.input_timestamp(key.event_time());
                 match key.key_code() {
                     // Flag keys related to volume as unhandled. While winit does not have a way for
                     // applications to configure what keys to flag as handled,
