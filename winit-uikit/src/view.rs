@@ -135,25 +135,25 @@ define_class!(
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, None)
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+        fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesMoved:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, event)
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
         fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesEnded:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, None)
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesCancelled:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, None)
         }
 
         #[unsafe(method(pinchGesture:))]
@@ -475,9 +475,28 @@ impl WinitView {
         }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>) {
+    fn handle_touches(&self, touches: &NSSet<UITouch>, movement: Option<&UIEvent>) {
         let mut touch_events = Vec::new();
-        for touch in touches {
+        let samples = touches.into_iter().flat_map(|touch| {
+            // Coalesced touches are copies, including the last (current) sample.
+            // Only the original touch identifies the finger throughout the gesture.
+            let finger_id = FingerId::from_raw(Retained::as_ptr(&touch) as usize);
+            let phase = touch.phase();
+            let coalesced = movement.and_then(|event| {
+                if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
+                    event.coalescedTouchesForTouch(&touch).filter(|samples| !samples.is_empty())
+                } else {
+                    None
+                }
+            });
+            let fallback = coalesced.is_none().then_some(touch);
+            coalesced
+                .into_iter()
+                .flatten()
+                .chain(fallback)
+                .map(move |sample| (finger_id, phase, sample))
+        });
+        for (finger_id, phase, touch) in samples {
             // A single UIEvent can contain samples from different points in time.
             let uptime = touch.timestamp();
             let mut push = |event| touch_events.push((event, uptime));
@@ -505,8 +524,6 @@ impl WinitView {
             } else {
                 None
             };
-            let touch_id = Retained::as_ptr(&touch) as usize;
-            let phase = touch.phase();
             let position = {
                 let scale_factor = self.contentScaleFactor();
                 PhysicalPosition::from_logical::<(f64, f64), f64>(
@@ -515,7 +532,6 @@ impl WinitView {
                 )
             };
             let window_id = self.id();
-            let finger_id = FingerId::from_raw(touch_id);
 
             let ivars = self.ivars();
 
@@ -651,6 +667,10 @@ impl WinitView {
                 },
                 _ => panic!("unexpected touch phase: {phase:?}"),
             }
+        }
+        if movement.is_some() {
+            // UIKit groups samples by finger. Merge the streams in timestamp order.
+            touch_events.sort_by(|(_, a), (_, b)| a.total_cmp(b));
         }
         let mtm = MainThreadMarker::new().unwrap();
         app_state::handle_touch_events(mtm, touch_events);
