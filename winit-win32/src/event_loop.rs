@@ -1364,6 +1364,11 @@ unsafe fn public_window_callback_inner(
             let params = unsafe { &mut *(lparam as *mut NCCALCSIZE_PARAMS) };
 
             if util::is_maximized(window) {
+                if window_flags.contains(WindowFlags::MARKER_BORDERLESS_FULLSCREEN) {
+                    result = ProcResult::Value(0);
+                    return;
+                }
+
                 // Limit the window size when maximized to the current monitor.
                 // Otherwise it would include the non-existent decorations.
                 //
