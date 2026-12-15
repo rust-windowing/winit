@@ -325,16 +325,19 @@ pub fn mouse_modifiers(event: &MouseEvent) -> ModifiersState {
 }
 
 pub fn pointer_move_event(event: PointerEvent) -> impl Iterator<Item = PointerEvent> {
-    // make a single iterator depending on the availability of coalesced events
-    if has_coalesced_events_support(&event) {
-        None.into_iter().chain(
-            Some(event.get_coalesced_events().into_iter().map(PointerEvent::unchecked_from_js))
-                .into_iter()
-                .flatten(),
-        )
-    } else {
-        Some(event).into_iter().chain(None.into_iter().flatten())
-    }
+    // A constructed pointermove can have an empty list even on browsers with support.
+    let samples = has_coalesced_events_support(&event)
+        .then(|| event.get_coalesced_events())
+        .filter(|samples| samples.length() != 0);
+    let fallback = samples.is_none().then_some(event);
+    samples.into_iter().flatten().map(PointerEvent::unchecked_from_js).chain(fallback)
+}
+
+#[cfg(all(test, target_family = "wasm"))]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn empty_coalesced_list_keeps_the_original_move() {
+    let event = PointerEvent::new("pointermove").unwrap();
+    assert_eq!(pointer_move_event(event.clone()).collect::<Vec<_>>(), [event]);
 }
 
 // TODO: Remove when Safari supports `getCoalescedEvents`.
