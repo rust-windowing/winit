@@ -82,7 +82,7 @@ fn input_time(event: &XEvent, xi: Option<&xinput2::XIEvent>) -> Option<u32> {
             }
         },
         _ => return None,
-    } as u32;
+    } as xproto::Timestamp;
     (time != CURRENT_TIME).then_some(time)
 }
 
