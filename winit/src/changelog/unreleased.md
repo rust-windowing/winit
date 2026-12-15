@@ -42,6 +42,12 @@ changelog entry.
 
 - Bump MSRV from `1.86` to `1.88`.
 
+### Fixed
+
+- On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
+- On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
+- On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
+
 ## Unreleased
 
 ### Added
@@ -64,17 +70,3 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
-- On Wayland, a window created with a parent window now calls `xdg_toplevel.set_parent` with that
-  parent, and is closed together with its parent: it receives `WindowEvent::Destroyed` and no
-  further events. The window stays visible until the application drops it, and so does its parent,
-  which is only destroyed once all its child windows and popups have been dropped.
-- On Wayland, creating a window whose parent is not a Wayland window, not a window created by the
-  same event loop, or a popup now fails with `CreateWindowError::InvalidAttribute`. Previously,
-  the parent was silently ignored.
-
-### Fixed
-
-- Fix `RgbaIcon::new` and `CustomCursorSource::from_rgba` rejecting every valid
-  RGBA buffer.
-- On macOS, fix text selected from the Character Viewer not producing an IME commit.
-- On Wayland, fix text not being copied to some application due to missing some mime types.
