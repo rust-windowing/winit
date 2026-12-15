@@ -10,10 +10,10 @@ use tracing::warn;
 
 #[cfg(feature = "sctk-adwaita")]
 use super::create_sctk_adwaita_config;
-use super::{WindowState, WindowType, WinitFrame};
+use super::{MIN_WINDOW_SIZE, WindowState, WindowType, WinitFrame};
 
 impl WindowState {
-    pub fn configure_popup(&mut self, configure: PopupConfigure) -> bool {
+    pub fn configure_popup(&mut self, mut configure: PopupConfigure) -> bool {
         // NOTE: when using fractional scaling or wl_compositor@v6 the scaling
         // should be delivered before the first configure, thus apply it to
         // properly scale the physical sizes provided by the users.
@@ -28,8 +28,11 @@ impl WindowState {
             LogicalSize { width: configure.width as u32, height: configure.height as u32 };
 
         // NOTE: Set the configure before doing a resize, since we query it during it.
-        if let WindowType::Popup { last_configure, .. } = &mut self.window {
+        if let WindowType::Popup { last_configure, parent_origin, .. } = &mut self.window {
             let kind = configure.kind.clone();
+            // Consider the frame
+            configure.position.0 += parent_origin.x;
+            configure.position.1 += parent_origin.y;
             *last_configure = Some(configure);
 
             // Always resize on the initial configure to properly initialize the viewport
@@ -56,8 +59,8 @@ impl WindowState {
     /// Creates (or drops) the CSD frame per `configure`'s decoration mode, and computes the
     /// surface size to apply, accounting for borders, configure bounds, and resize increments.
     ///
-    /// Used by [`Self::configure_xdg_toplevel`] to configure an `xdg_toplevel`-based surface from
-    /// a [`WindowConfigure`] event.
+    /// Used by [`Self::configure_xdg_toplevel`] to configure the `xdg_toplevel`-based `Window`
+    /// and `Dialog` surfaces from the same [`WindowConfigure`] event shape.
     fn configure_frame_and_size(
         &mut self,
         configure: &WindowConfigure,
@@ -151,7 +154,13 @@ impl WindowState {
         // or states like Maximized/Tiled). Snapping in these cases (e.g. corner tiling) would
         // shrink the window below the allocated area, creating visible gaps between valid
         // windows or screen edges.
-        if (constrain || configure.is_resizing())
+        let was_resizing = matches!(
+            &self.window,
+            WindowType::Window { last_configure: Some(last), .. }
+            | WindowType::Dialog { last_configure: Some(last), .. }
+                if last.is_resizing()
+        );
+        if (constrain || configure.is_resizing() || was_resizing)
             && !configure.is_maximized()
             && !configure.is_fullscreen()
             && !configure.is_tiled()
@@ -161,15 +170,17 @@ impl WindowState {
             //
             // This ensures that we can always reach the min size and the increments are
             // calculated from it.
-            let (delta_width, delta_height) = (
-                new_size.width.saturating_sub(self.min_surface_size.width),
-                new_size.height.saturating_sub(self.min_surface_size.height),
+            let increments = LogicalSize::new(increments.width.max(1), increments.height.max(1));
+            let snap = |size: u32, min: u32, increment: u32, floor: u32| {
+                let steps = size.saturating_sub(min) / increment;
+                let floor_steps = floor.saturating_sub(min).div_ceil(increment);
+                min + steps.max(floor_steps) * increment
+            };
+            let min = self.min_surface_size;
+            let (width, height) = (
+                snap(new_size.width, min.width, increments.width, MIN_WINDOW_SIZE.width),
+                snap(new_size.height, min.height, increments.height, MIN_WINDOW_SIZE.height),
             );
-
-            let width =
-                self.min_surface_size.width + (delta_width / increments.width) * increments.width;
-            let height = self.min_surface_size.height
-                + (delta_height / increments.height) * increments.height;
 
             new_size = (width, height).into();
         }
@@ -179,7 +190,8 @@ impl WindowState {
 
     /// Update the last-received configure and resize if necessary.
     ///
-    /// Used for surfaces backed by an `xdg_toplevel` (unlike `Popup`, handled by
+    /// Used for both `Window` and `Dialog`, since both are backed by an `xdg_toplevel` and
+    /// receive the same [`WindowConfigure`] event shape (unlike `Popup`, handled by
     /// [`Self::configure_popup`]).
     pub fn configure_xdg_toplevel(
         &mut self,
@@ -191,7 +203,8 @@ impl WindowState {
 
         let new_state = configure.state;
         let last_configure = match &mut self.window {
-            WindowType::Window { last_configure, .. } => last_configure,
+            WindowType::Window { last_configure, .. }
+            | WindowType::Dialog { last_configure, .. } => last_configure,
             WindowType::Popup { .. } => {
                 tracing::error!(
                     "configure_xdg_toplevel called for a `Popup`. This should never happen, \
@@ -202,6 +215,9 @@ impl WindowState {
         };
 
         let old_state = last_configure.as_ref().map(|configure| configure.state);
+        let decoration_mode_changed = last_configure
+            .as_ref()
+            .is_some_and(|last| last.decoration_mode != configure.decoration_mode);
 
         let state_change_requires_resize = old_state
             .map(|old_state| {
@@ -216,7 +232,10 @@ impl WindowState {
         // NOTE: Set the configure before doing a resize, since we query it during it.
         *last_configure = Some(configure);
 
-        if state_change_requires_resize || new_size != self.surface_size() {
+        if state_change_requires_resize
+            || new_size != self.surface_size()
+            || decoration_mode_changed
+        {
             self.resize(new_size);
             true
         } else {

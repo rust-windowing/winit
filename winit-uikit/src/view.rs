@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, available, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, Message, available, define_class, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect};
 use objc2_foundation::{NSObject, NSSet, NSString};
 use objc2_ui_kit::{
@@ -19,10 +19,11 @@ use winit_core::event::{
     TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent,
 };
 use winit_core::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
+use winit_core::window::WindowId;
 
 use super::app_state::{self, EventWrapper};
-use super::window::WinitUIWindow;
 
+#[derive(Debug)]
 pub struct WinitViewState {
     pinch_gesture_recognizer: RefCell<Option<Retained<UIPinchGestureRecognizer>>>,
     doubletap_gesture_recognizer: RefCell<Option<Retained<UITapGestureRecognizer>>>,
@@ -42,6 +43,7 @@ define_class!(
     #[unsafe(super(UIView, UIResponder, NSObject))]
     #[name = "WinitUIView"]
     #[ivars = WinitViewState]
+    #[derive(Debug)]
     pub(crate) struct WinitView;
 
     /// This documentation attribute makes rustfmt work for some reason?
@@ -50,9 +52,8 @@ define_class!(
         fn draw_rect(&self, rect: CGRect) {
             let _entered = debug_span!("drawRect:").entered();
             let mtm = MainThreadMarker::new().unwrap();
-            let window = self.window().unwrap();
             app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::RedrawRequested,
             });
             let _: () = unsafe { msg_send![super(self), drawRect: rect] };
@@ -72,9 +73,8 @@ define_class!(
             }
             .to_physical(scale_factor);
 
-            let window = self.window().unwrap();
             app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::SurfaceResized(size),
             });
         }
@@ -89,10 +89,9 @@ define_class!(
             // `window` is null when `setContentScaleFactor` is invoked prior to `[UIWindow
             // makeKeyAndVisible]` at window creation time (either manually or internally by
             // UIKit when the `UIView` is first created), in which case we send no events here
-            let window = match self.window() {
-                Some(window) => window,
-                None => return,
-            };
+            if (**self).window().is_none() {
+                return;
+            }
             // `setContentScaleFactor` may be called with a value of 0, which means "reset the
             // content scale factor to a device-specific default value", so we can't use the
             // parameter here. We can query the actual factor using the getter
@@ -110,11 +109,11 @@ define_class!(
                 width: frame.size.width as f64,
                 height: frame.size.height as f64,
             };
-            let window_id = window.id();
+            let window_id = self.id();
             app_state::handle_nonuser_events(
                 mtm,
                 std::iter::once(EventWrapper::ScaleFactorChanged(app_state::ScaleFactorChanged {
-                    window,
+                    view: self.retain(),
                     scale_factor,
                     suggested_size: size.to_physical(scale_factor),
                 }))
@@ -160,7 +159,6 @@ define_class!(
         #[unsafe(method(pinchGesture:))]
         fn pinch_gesture(&self, recognizer: &UIPinchGestureRecognizer) {
             let _entered = debug_span!("pinchGesture:").entered();
-            let window = self.window().unwrap();
 
             let (phase, delta) = match recognizer.state() {
                 UIGestureRecognizerState::Began => {
@@ -184,7 +182,7 @@ define_class!(
             };
 
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::PinchGesture { device_id: None, delta: delta as f64, phase },
             };
 
@@ -195,11 +193,10 @@ define_class!(
         #[unsafe(method(doubleTapGesture:))]
         fn double_tap_gesture(&self, recognizer: &UITapGestureRecognizer) {
             let _entered = debug_span!("doubleTapGesture:").entered();
-            let window = self.window().unwrap();
 
             if recognizer.state() == UIGestureRecognizerState::Ended {
                 let gesture_event = EventWrapper::Window {
-                    window_id: window.id(),
+                    window_id: self.id(),
                     event: WindowEvent::DoubleTapGesture { device_id: None },
                 };
 
@@ -211,7 +208,6 @@ define_class!(
         #[unsafe(method(rotationGesture:))]
         fn rotation_gesture(&self, recognizer: &UIRotationGestureRecognizer) {
             let _entered = debug_span!("rotationGesture:").entered();
-            let window = self.window().unwrap();
 
             let (phase, delta) = match recognizer.state() {
                 UIGestureRecognizerState::Began => {
@@ -241,7 +237,7 @@ define_class!(
 
             // Make delta negative to match macos, convert to degrees
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::RotationGesture {
                     device_id: None,
                     delta: -delta.to_degrees() as _,
@@ -256,7 +252,6 @@ define_class!(
         #[unsafe(method(panGesture:))]
         fn pan_gesture(&self, recognizer: &UIPanGestureRecognizer) {
             let _entered = debug_span!("panGesture:").entered();
-            let window = self.window().unwrap();
 
             let translation = recognizer.translationInView(Some(self));
 
@@ -294,7 +289,7 @@ define_class!(
             };
 
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::PanGesture {
                     device_id: None,
                     delta: PhysicalPosition::new(dx as _, dy as _),
@@ -383,9 +378,12 @@ impl WinitView {
         this
     }
 
-    fn window(&self) -> Option<Retained<WinitUIWindow>> {
-        // `WinitView`s should always be installed in a `WinitUIWindow`
-        (**self).window().map(|window| window.downcast().unwrap())
+    /// The id of the winit window this view backs.
+    ///
+    /// This is derived from the view rather than its `UIWindow`, since a dialog's view is
+    /// presented inside its parent's `UIWindow`.
+    pub(crate) fn id(&self) -> WindowId {
+        WindowId::from_raw(self as *const Self as usize)
     }
 
     pub(crate) fn recognize_pinch_gesture(&self, should_recognize: bool) {
@@ -478,10 +476,9 @@ impl WinitView {
     }
 
     fn handle_touches(&self, touches: &NSSet<UITouch>) {
-        let window = self.window().unwrap();
         let mut touch_events = Vec::new();
         for touch in touches {
-            let logical_location = touch.locationInView(None);
+            let logical_location = touch.locationInView(Some(self));
             let touch_type = touch.r#type();
             let force = if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
                 let use_force = match touch_type {
@@ -514,7 +511,7 @@ impl WinitView {
                     scale_factor as f64,
                 )
             };
-            let window_id = window.id();
+            let window_id = self.id();
             let finger_id = FingerId::from_raw(touch_id);
 
             let ivars = self.ivars();
@@ -683,8 +680,7 @@ impl WinitView {
     }
 
     fn handle_insert_text(&self, text: &NSString) {
-        let window = self.window().unwrap();
-        let window_id = window.id();
+        let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
         // send individual events for each character
         app_state::handle_nonuser_events(
@@ -722,8 +718,7 @@ impl WinitView {
     }
 
     fn handle_delete_backward(&self) {
-        let window = self.window().unwrap();
-        let window_id = window.id();
+        let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
         app_state::handle_nonuser_events(
             mtm,
