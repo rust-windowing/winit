@@ -47,6 +47,7 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
+- On Wayland, fit the initial surface size into the minimum and maximum surface sizes, as the other backends do, so a window no longer opens below its minimum size. At window creation, minimum and maximum sizes given as a physical size now use the window's scale factor.
 
 ## Unreleased
 
