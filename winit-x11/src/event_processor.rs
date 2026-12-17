@@ -27,12 +27,11 @@ use x11_dl::xlib::{
     self, Display as XDisplay, Window as XWindow, XAnyEvent, XClientMessageEvent, XConfigureEvent,
     XDestroyWindowEvent, XEvent, XExposeEvent, XKeyEvent, XMapEvent, XPropertyEvent,
     XReparentEvent, XSelectionEvent, XSelectionRequestEvent, XVisibilityEvent, XkbAnyEvent,
-    XkbStateRec,
 };
 use x11rb::CURRENT_TIME;
 use x11rb::protocol::sync::{ConnectionExt, Int64};
 use x11rb::protocol::xinput;
-use x11rb::protocol::xkb::ID as XkbId;
+use x11rb::protocol::xkb::{ConnectionExt as _, ID as XkbId};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, ModMask};
 use x11rb::x11_utils::{ExtensionInformation, Serialize};
 use xkbcommon_dl::xkb_mod_mask_t;
@@ -1895,23 +1894,25 @@ impl EventProcessor {
             None => return,
         };
 
-        unsafe {
-            let mut state: XkbStateRec = std::mem::zeroed();
-            if (self.target.xconn.xlib.XkbGetState)(
-                self.target.xconn.display,
-                XkbId::USE_CORE_KBD.into(),
-                &mut state,
-            ) == xlib::True
-            {
-                xkb_state.update_modifiers(
-                    state.base_mods as u32,
-                    state.latched_mods as u32,
-                    state.locked_mods as u32,
-                    state.base_group as u32,
-                    state.latched_group as u32,
-                    state.locked_group as u32,
-                );
-            }
+        // Use the typed XKB `GetState` request: Xlib's `XkbGetState` returns a `Status`
+        // (`Success` is 0), and x11-dl's `XkbStateRec` doesn't match the C layout
+        // (`locked_group` is misplaced). The groups are converted as libxkbcommon-x11 does.
+        let reply = self
+            .target
+            .xconn
+            .xcb_connection()
+            .xkb_get_state(XkbId::USE_CORE_KBD.into())
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        if let Some(state) = reply {
+            xkb_state.update_modifiers(
+                u32::from(state.base_mods),
+                u32::from(state.latched_mods),
+                u32::from(state.locked_mods),
+                state.base_group as u32,
+                state.latched_group as u32,
+                u32::from(state.locked_group),
+            );
         }
 
         let mods = xkb_state.modifiers();
