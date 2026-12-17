@@ -1901,7 +1901,7 @@ impl EventProcessor {
                 self.target.xconn.display,
                 XkbId::USE_CORE_KBD.into(),
                 &mut state,
-            ) == xlib::True
+            ) == xlib::Success as c_int
             {
                 xkb_state.update_modifiers(
                     state.base_mods as u32,
