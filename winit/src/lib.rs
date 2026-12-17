@@ -43,7 +43,7 @@
 //! use winit::application::ApplicationHandler;
 //! use winit::event::WindowEvent;
 //! use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-//! use winit::window::{Window, WindowId, WindowAttributes};
+//! use winit::window::{Window, WindowAttributes, WindowId};
 //!
 //! #[derive(Default)]
 //! struct App {
@@ -74,16 +74,14 @@
 //!                 // Redraw the application.
 //!                 //
 //!                 // It's preferable for applications that do not render continuously to render in
-//!                 // this event rather than in AboutToWait, since rendering in here allows
+//!                 // this event rather than in about_to_wait, since rendering in here allows
 //!                 // the program to gracefully handle redraws requested by the OS.
 //!
 //!                 // Draw.
 //!
 //!                 // Queue a RedrawRequested event.
 //!                 //
-//!                 // You only need to call this if you've determined that you need to redraw in
-//!                 // applications which do not always need to. Applications that redraw continuously
-//!                 // can render here instead.
+//!                 // You only need to call this when you've determined that you need to redraw.
 //!                 self.window.as_ref().unwrap().request_redraw();
 //!             },
 //!             _ => (),
