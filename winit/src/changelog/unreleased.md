@@ -32,7 +32,6 @@ with it, the migration guide should be added below the entry, like:
   To migrate it we should do X, Y, and then Z, for example:
 
   // Code snippet.
-
 ```
 
 The migration guide could reference other migration examples in the current
@@ -53,6 +52,8 @@ changelog entry.
 
 ### Added
 
+- Add `TiledEdges` bitflags and `Window::tiled_edges()`, implemented on Wayland.
+- Add `WindowEvent::Tiled` to report tiling state changes from the compositor.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
