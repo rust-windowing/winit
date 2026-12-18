@@ -75,9 +75,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
 
                 // Drop the repeat, if there were any.
                 keyboard_state.current_repeat = None;
-                if let Some(token) = keyboard_state.repeat_token.take() {
-                    keyboard_state.loop_handle.remove(token);
-                }
 
                 *data.window_id.lock().unwrap() = Some(window_id);
 
@@ -100,9 +97,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                 // NOTE: we should drop the repeat regardless whether it was for the present
                 // window of for the window which just went gone.
                 keyboard_state.current_repeat = None;
-                if let Some(token) = keyboard_state.repeat_token.take() {
-                    keyboard_state.loop_handle.remove(token);
-                }
 
                 // NOTE: The check whether the window exists is essential as we might get a
                 // nil surface, regardless of what protocol says.
@@ -158,11 +152,11 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
 
                 keyboard_state.current_repeat = Some(key);
 
-                // NOTE terminate ongoing timer and start a new timer.
-
-                if let Some(token) = keyboard_state.repeat_token.take() {
-                    keyboard_state.loop_handle.remove(token);
-                }
+                // NOTE: an ongoing timer drops itself once it sees a newer repeat. Removing it
+                // here instead races its event when it already fired in the same dispatch, and
+                // calloop then warns about an event for a removed source.
+                keyboard_state.repeat_id = keyboard_state.repeat_id.wrapping_add(1);
+                let repeat_id = keyboard_state.repeat_id;
 
                 let timer = Timer::from_duration(delay);
                 let wl_keyboard = wl_keyboard.clone();
@@ -173,9 +167,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                 keyboard_state.repeat_token = keyboard_state
                     .loop_handle
                     .insert_source(timer, move |_, _, state| {
-                        // Required to handle the wakeups from the repeat sources.
-                        state.dispatched_events = true;
-
                         let data = wl_keyboard.data::<KeyboardData>().unwrap();
                         let seat_state = match state.seats.get_mut(&data.seat.id()) {
                             Some(seat_state) => seat_state,
@@ -187,12 +178,17 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                             None => return TimeoutAction::Drop,
                         };
 
-                        // NOTE: The removed on event source is batched, but key change to `None`
-                        // is instant.
+                        // NOTE: The timer is never removed from outside; once its repeat is
+                        // cleared or replaced by a newer one, it drops itself here.
                         let repeat_keycode = match keyboard_state.current_repeat {
-                            Some(repeat_keycode) => repeat_keycode,
-                            None => return TimeoutAction::Drop,
+                            Some(repeat_keycode) if keyboard_state.repeat_id == repeat_id => {
+                                repeat_keycode
+                            },
+                            _ => return TimeoutAction::Drop,
                         };
+
+                        // Required to handle the wakeups from the repeat sources.
+                        state.dispatched_events = true;
 
                         repeat_time += repeat_interval;
                         key_input(
@@ -240,9 +236,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                     && Some(key) == keyboard_state.current_repeat
                 {
                     keyboard_state.current_repeat = None;
-                    if let Some(token) = keyboard_state.repeat_token.take() {
-                        keyboard_state.loop_handle.remove(token);
-                    }
                 }
             },
             WlKeyboardEvent::Modifiers {
@@ -275,9 +268,6 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                 keyboard_state.repeat_info = if rate == 0 {
                     // Stop the repeat once we get a disable event.
                     keyboard_state.current_repeat = None;
-                    if let Some(repeat_token) = keyboard_state.repeat_token.take() {
-                        keyboard_state.loop_handle.remove(repeat_token);
-                    }
                     RepeatInfo::Disable
                 } else {
                     let gap = Duration::from_micros(1_000_000 / rate as u64);
@@ -305,11 +295,14 @@ pub struct KeyboardState {
     /// The information about the repeat rate obtained from the compositor.
     pub repeat_info: RepeatInfo,
 
-    /// The token of the current handle inside the calloop's event loop.
+    /// The token of the latest repeat timer inside the calloop's event loop.
     pub repeat_token: Option<RegistrationToken>,
 
     /// The current repeat raw key.
     pub current_repeat: Option<u32>,
+
+    /// Identifies the latest repeat, so the timers of earlier ones drop themselves.
+    pub repeat_id: u64,
 
     /// The time of the last emitted key event.
     pub last_event_time: Option<EventTime>,
@@ -324,6 +317,7 @@ impl KeyboardState {
             repeat_info: RepeatInfo::default(),
             repeat_token: None,
             current_repeat: None,
+            repeat_id: 0,
             last_event_time: None,
         }
     }
