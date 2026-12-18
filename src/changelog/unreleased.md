@@ -39,3 +39,7 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Fixed
+
+- On Wayland, fix calloop warning "Received an event for non-existence source" when a key repeat timer is removed in the same dispatch in which it fired.
