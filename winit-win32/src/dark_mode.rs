@@ -3,8 +3,9 @@ use std::sync::LazyLock;
 /// which is inspired by the solution in https://github.com/ysc3839/win32-darkmode
 use std::{ffi::c_void, ptr};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, S_OK, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTA};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
@@ -117,20 +118,18 @@ unsafe fn refresh_titlebar_theme_color(hwnd: HWND) {
 }
 
 pub fn should_use_dark_mode() -> bool {
-    should_apps_use_dark_mode() && !is_high_contrast()
+    *DARK_MODE_SUPPORTED
+        && !is_high_contrast()
+        && read_dark_mode_from_registry().unwrap_or_else(read_dark_mode_from_uxtheme)
 }
 
-fn should_apps_use_dark_mode() -> bool {
+fn read_dark_mode_from_uxtheme() -> bool {
+    // The undocumented `ShouldAppsUseDarkMode` may report the wrong theme on Windows 11.
+    // See https://github.com/tauri-apps/tao/pull/1165
     type ShouldAppsUseDarkMode = unsafe extern "system" fn() -> bool;
     static SHOULD_APPS_USE_DARK_MODE: LazyLock<Option<ShouldAppsUseDarkMode>> =
         LazyLock::new(|| unsafe {
             const UXTHEME_SHOULDAPPSUSEDARKMODE_ORDINAL: PCSTR = 132 as PCSTR;
-
-            // We won't try to do anything for windows versions < 17763
-            // (Windows 10 October 2018 update)
-            if !*DARK_MODE_SUPPORTED {
-                return None;
-            }
 
             let module = LoadLibraryA(c"uxtheme.dll".as_ptr().cast());
 
@@ -143,9 +142,25 @@ fn should_apps_use_dark_mode() -> bool {
             handle.map(|handle| std::mem::transmute(handle))
         });
 
-    SHOULD_APPS_USE_DARK_MODE
-        .map(|should_apps_use_dark_mode| unsafe { (should_apps_use_dark_mode)() })
-        .unwrap_or(false)
+    SHOULD_APPS_USE_DARK_MODE.is_some_and(|query| unsafe { query() })
+}
+
+fn read_dark_mode_from_registry() -> Option<bool> {
+    let mut value = 0u32;
+    let mut data_size = std::mem::size_of_val(&value) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut value).cast(),
+            &mut data_size,
+        )
+    };
+
+    (status == ERROR_SUCCESS).then_some(value == 0)
 }
 
 fn is_high_contrast() -> bool {
