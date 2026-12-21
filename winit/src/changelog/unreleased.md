@@ -49,6 +49,7 @@ changelog entry.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
 - On Windows, fix the event loop's hidden window being destroyed by a `WM_CLOSE` from another program, after which `EventLoopProxy::wake_up` did nothing and calling `Window` methods such as `set_maximized` from another thread panicked.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
+- On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 
 ## Unreleased
 
