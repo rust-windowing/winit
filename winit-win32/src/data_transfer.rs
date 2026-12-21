@@ -512,10 +512,7 @@ impl FileDropHandler {
         pdwEffect: *mut u32,
     ) -> HRESULT {
         let drop_handler = unsafe { Self::from_interface(this) };
-        // If this is a self-drop (we initiated the drag from this process), reuse the source's id
-        // and seed actions from the mask declared at `start_drag` - the app's `DragEntered`
-        // handler can't call `set_valid_actions` in time because it's buffered until `DoDragDrop`
-        // returns.
+        // If this is a self-drop (we initiated the drag from this process), reuse the source's id.
         let data_transfer_id = drop_handler
             .runner
             .source_drag
