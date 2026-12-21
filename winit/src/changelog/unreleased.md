@@ -47,9 +47,10 @@ changelog entry.
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
+- On Windows, fix the event loop's hidden window being destroyed by a `WM_CLOSE` from another program, after which `EventLoopProxy::wake_up` did nothing and calling `Window` methods such as `set_maximized` from another thread panicked.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
-- On macOS, fix panic in `MonitorHandle::current_video_mode` and
-  `MonitorHandle::video_modes` when the monitor has been disconnected.
+- On macOS, fix panic in `MonitorHandle::current_video_mode` and `MonitorHandle::video_modes` when the monitor has been disconnected.
+- On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 
 ### Added
 
