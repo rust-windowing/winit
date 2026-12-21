@@ -48,6 +48,7 @@ changelog entry.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
 - On Wayland, fix `Window::available_monitors` listing every monitor present at startup twice, and still listing such a monitor after it was unplugged.
+- On Windows, fix the event loop's hidden window being destroyed by a `WM_CLOSE` from another program, after which `EventLoopProxy::wake_up` did nothing and calling `Window` methods such as `set_maximized` from another thread panicked.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
 
 ## Unreleased
