@@ -133,6 +133,13 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                 if matches!(key_state, WlKeyState::Repeated | WlKeyState::Pressed) =>
             {
                 seat_state.latest_input_serial.set(Some(serial));
+                if key_state == WlKeyState::Pressed {
+                    let window_id = *data.window_id.lock().unwrap();
+                    let windows = state.windows.get_mut();
+                    if let Some(window) = window_id.and_then(|id| windows.get(&id)) {
+                        window.lock().unwrap().last_input = Some((data.seat.clone(), serial));
+                    }
+                }
                 let key = key + 8;
                 let event_time = state.timestamp_extender.extend_timestamp_millisecond(time);
                 key_input(
