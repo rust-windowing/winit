@@ -52,6 +52,9 @@ changelog entry.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 
+- On Windows, fill the monitor when a maximized undecorated window enters
+  borderless fullscreen, and restore its previous placement when leaving.
+
 ## Unreleased
 
 ### Added
