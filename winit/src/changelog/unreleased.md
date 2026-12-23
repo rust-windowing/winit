@@ -59,6 +59,7 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- On Windows, add `WindowAttributesWindows::with_composited_fullscreen` to keep a borderless fullscreen window composed by DWM, which avoids a black frame on some graphics drivers as it enters or leaves fullscreen.
 
 ### Changed
 
