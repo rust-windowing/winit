@@ -37,11 +37,11 @@ use windows_sys::Win32::UI::Input::Touch::{RegisterTouchWindow, TWF_WANTPALM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, EnableMenuItem,
     FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_ROOT,
-    GW_OWNER, GWLP_HINSTANCE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetParent, GetPropW, GetSystemMenu, GetSystemMetrics, GetWindow, GetWindowPlacement,
-    GetWindowTextLengthW, GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, LoadCursorW, MENU_ITEM_STATE,
-    MF_BYCOMMAND, MFS_DISABLED, MFS_ENABLED, NID_READY, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    GW_OWNER, GWLP_HINSTANCE, GetAncestor, GetCursorPos, GetForegroundWindow, GetParent, GetPropW,
+    GetSystemMenu, GetSystemMetrics, GetWindow, GetWindowPlacement, GetWindowTextLengthW,
+    GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, LoadCursorW, MENU_ITEM_STATE, MF_BYCOMMAND,
+    MFS_DISABLED, MFS_ENABLED, NID_READY, PM_NOREMOVE, PeekMessageW, PostMessageW,
     RegisterClassExW, RemovePropW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
     SC_SIZE, SM_DIGITIZER, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetPropW,
@@ -622,14 +622,19 @@ impl CoreWindow for Window {
     }
 
     fn surface_position(&self) -> PhysicalPosition<i32> {
-        let mut rect: RECT = unsafe { mem::zeroed() };
-        if unsafe { GetClientRect(self.hwnd(), &mut rect) } == false.into() {
-            panic!(
-                "Unexpected GetClientRect failure: please report this error to \
+        // Both rects are in screen coordinates. `GetClientRect` can't be used here: its top-left
+        // is always (0, 0).
+        let outer = util::WindowArea::Outer.get_rect(self.hwnd());
+        let inner = util::WindowArea::Inner.get_rect(self.hwnd());
+        match (outer, inner) {
+            (Ok(outer), Ok(inner)) => {
+                PhysicalPosition::new(inner.left - outer.left, inner.top - outer.top)
+            },
+            _ => panic!(
+                "Unexpected GetWindowRect or GetClientRect failure: please report this error to \
                  rust-windowing/winit"
-            )
+            ),
         }
-        PhysicalPosition::new(rect.left, rect.top)
     }
 
     fn set_outer_position(&self, position: Position) {
