@@ -144,31 +144,39 @@ impl Dnd {
     }
 
     pub fn parse_data(&self, data: &mut [c_uchar]) -> Result<Vec<PathBuf>, DndDataParseError> {
-        if !data.is_empty() {
-            let mut path_list = Vec::new();
-            let decoded = percent_decode(data).decode_utf8()?.into_owned();
-            for uri in decoded.split("\r\n").filter(|u| !u.is_empty()) {
-                // The format is specified as protocol://host/path
-                // However, it's typically simply protocol:///path
-                let path_str = if uri.starts_with("file://") {
-                    let path_str = uri.replace("file://", "");
-                    if !path_str.starts_with('/') {
-                        // A hostname is specified
-                        // Supporting this case is beyond the scope of my mental health
-                        return Err(DndDataParseError::HostnameSpecified(path_str));
-                    }
-                    path_str
-                } else {
-                    // Only the file protocol is supported
-                    return Err(DndDataParseError::UnexpectedProtocol(uri.to_owned()));
-                };
+        parse_uri_list(data)
+    }
+}
 
-                let path = Path::new(&path_str).canonicalize()?;
-                path_list.push(path);
-            }
-            Ok(path_list)
-        } else {
-            Err(DndDataParseError::EmptyData)
+/// Skips the entries that can't be used, and treats NUL as a separator because
+/// some file managers (e.g. SpaceFM) append one to the list.
+fn parse_uri_list(data: &[u8]) -> Result<Vec<PathBuf>, DndDataParseError> {
+    let mut paths = Vec::new();
+    let mut first_error = None;
+    for line in data.split(|&b| matches!(b, b'\r' | b'\n' | 0)) {
+        if line.is_empty() || line.starts_with(b"#") {
+            continue;
+        }
+        match parse_uri(line) {
+            Ok(path) => paths.push(path),
+            Err(e) => {
+                first_error.get_or_insert(e);
+            },
         }
     }
+    if paths.is_empty() {
+        return Err(first_error.unwrap_or(DndDataParseError::EmptyData));
+    }
+    Ok(paths)
+}
+
+fn parse_uri(uri: &[u8]) -> Result<PathBuf, DndDataParseError> {
+    let decoded = percent_decode(uri).decode_utf8()?;
+    let Some(path) = decoded.strip_prefix("file://") else {
+        return Err(DndDataParseError::UnexpectedProtocol(decoded.into_owned()));
+    };
+    if !path.starts_with('/') {
+        return Err(DndDataParseError::HostnameSpecified(path.to_owned()));
+    }
+    Ok(Path::new(path).canonicalize()?)
 }

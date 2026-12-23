@@ -39,3 +39,7 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Fixed
+
+- On X11, fix all the dropped files being ignored when one entry of the list isn't a usable `file://` URI, or when the list ends with a NUL byte as sent by SpaceFM.
