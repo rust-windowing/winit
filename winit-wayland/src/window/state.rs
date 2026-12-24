@@ -1,5 +1,6 @@
 //! The state of the window, which is shared with the event-loop.
 
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -8,7 +9,6 @@ use foldhash::HashSet;
 use sctk::compositor::{CompositorState, Region, SurfaceData};
 use sctk::globals::GlobalData;
 use sctk::reexports::client::backend::ObjectId;
-use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_shm::WlShm;
 use sctk::reexports::client::{Proxy, QueueHandle};
 use sctk::reexports::csd_frame::DecorationsFrame;
@@ -22,11 +22,12 @@ use sctk::shell::xdg::XdgSurface;
 use sctk::shell::xdg::window::WindowConfigure;
 use sctk::shm::slot::SlotPool;
 use tracing::{info, warn};
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
-use winit_core::error::{NotSupportedError, RequestError};
+use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
-use winit_core::window::{ResizeDirection, Theme, WindowId};
+use winit_core::window::{ResizeDirection, Theme, WindowAttributes, WindowId};
 
 use crate::event_loop::OwnedDisplayHandle;
 use crate::seat::{
@@ -55,6 +56,48 @@ pub type WinitFrame = sctk::shell::xdg::fallback_frame::FallbackFrame<WinitState
 // Minimum window surface size.
 const MIN_WINDOW_SIZE: LogicalSize<u32> = LogicalSize::new(2, 1);
 
+/// The parent of a window or popup.
+pub struct WindowParent {
+    /// The id of the parent.
+    pub id: WindowId,
+
+    /// Keeps the parent alive for as long as the child exists.
+    ///
+    /// A parent must never be destroyed before its children: xdg-shell requires nested popups
+    /// to be destroyed topmost first, and a dialog should not outlive the window it belongs to.
+    /// When the parent is closed, the event loop closes its children as well; their Wayland
+    /// objects, and then the parent's, are destroyed once the application drops the children.
+    pub state: Arc<Mutex<WindowState>>,
+}
+
+impl WindowParent {
+    /// Resolves the parent window set in `attributes`, or [`None`] if no parent is set.
+    ///
+    /// Fails if the parent is not a Wayland window, or not a window of this event loop.
+    pub fn from_attributes(
+        state: &WinitState,
+        attributes: &WindowAttributes,
+    ) -> Result<Option<Self>, CreateWindowError> {
+        let Some(parent_window_handle) = attributes.parent_window() else { return Ok(None) };
+        let rwh_06::RawWindowHandle::Wayland(parent_window_handle) = parent_window_handle else {
+            return Err(InvalidInput::new("The parent must be a Wayland window handle").into());
+        };
+
+        let id = WindowId::from_raw(parent_window_handle.surface.as_ptr() as usize);
+        let Some(parent_state) = state.windows.borrow().get(&id).cloned() else {
+            return Err(InvalidInput::new("Unknown parent window id").into());
+        };
+        Ok(Some(Self { id, state: parent_state }))
+    }
+}
+
+impl fmt::Debug for WindowParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Don't print the parent's whole state.
+        f.debug_struct("WindowParent").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
 /// The state of the window which is being updated from the [`WinitState`].
 #[derive(Debug)]
 pub struct WindowState {
@@ -69,6 +112,9 @@ pub struct WindowState {
 
     /// The seat and serial of the touch currently down on the window, if any.
     pub touch_down: Option<(WlSeat, u32)>,
+
+    /// The seat and serial of the latest key press, button press or touch down on the window.
+    pub last_input: Option<(WlSeat, u32)>,
 
     selected_cursor: SelectedCursor,
 
@@ -174,11 +220,14 @@ pub struct WindowState {
     /// The window frame, which is created from the configure request.
     frame: Option<WinitFrame>,
 
-    /// Parent Window if available
-    parent: Option<WindowId>,
-
     /// Children of this window like popups, dialogs or other windows
     children: Vec<WindowId>,
+
+    /// Parent window if available.
+    ///
+    /// NOTE: This must stay the last field, so the parent is released only after this
+    /// window's own Wayland objects (`window`, `frame`) have been destroyed.
+    parent: Option<WindowParent>,
 }
 
 impl WindowState {
@@ -192,7 +241,7 @@ impl WindowState {
         theme: Option<Theme>,
         prefer_csd: bool,
         scale_factor: f64,
-        parent: Option<WindowId>,
+        parent: Option<WindowParent>,
     ) -> Self {
         let handle = active_event_loop.handle.clone();
         let queue_handle = &active_event_loop.queue_handle;
@@ -232,11 +281,12 @@ impl WindowState {
             has_pending_move: None,
             text_input_state: None,
             max_surface_size: None,
-            min_surface_size: MIN_WINDOW_SIZE,
+            min_surface_size: LogicalSize::new(0, 0),
             resize_increments: None,
             pointer_constraints,
             pointers: Default::default(),
             touch_down: None,
+            last_input: None,
             queue_handle: queue_handle.clone(),
             resizable: true,
             scale_factor,
@@ -309,6 +359,7 @@ impl WindowState {
     pub fn drag_resize_window(&self, direction: ResizeDirection) -> Result<(), RequestError> {
         let xdg_toplevel = match &self.window {
             WindowType::Window { window, .. } => window.xdg_toplevel(),
+            WindowType::Dialog { dialog, .. } => dialog.xdg_toplevel(),
             WindowType::Popup { .. } => {
                 return Err(RequestError::NotSupported(NotSupportedError::new(
                     "drag_resize_window is not supported for WindowType::Popup",
@@ -334,6 +385,7 @@ impl WindowState {
     pub fn drag_window(&self) -> Result<(), RequestError> {
         let xdg_toplevel = match &self.window {
             WindowType::Window { window, .. } => window.xdg_toplevel(),
+            WindowType::Dialog { dialog, .. } => dialog.xdg_toplevel(),
             WindowType::Popup { .. } => {
                 return Err(RequestError::NotSupported(NotSupportedError::new(
                     "drag_window is not supported for WindowType::Popup",
@@ -372,13 +424,7 @@ impl WindowState {
         }
 
         self.resizable = resizable;
-        if resizable {
-            // Restore min/max sizes of the window.
-            self.reload_min_max_hints();
-        } else {
-            self.set_min_surface_size(Some(self.size));
-            self.set_max_surface_size(Some(self.size));
-        }
+        self.reload_min_max_hints();
 
         // Reload the state on the frame as well.
         if let Some(frame) = self.frame.as_mut() {
@@ -437,6 +483,11 @@ impl WindowState {
                     self.resize(surface_size.to_logical(self.scale_factor()))
                 }
             },
+            WindowType::Dialog { last_configure, .. } => {
+                if last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
+                    self.resize(surface_size.to_logical(self.scale_factor()))
+                }
+            },
             WindowType::Popup { popup, xdg_positioner, .. } => {
                 let size = surface_size.to_logical(self.scale_factor());
                 xdg_positioner.set_size(size.width, size.height);
@@ -454,10 +505,11 @@ impl WindowState {
         self.size = surface_size;
 
         // Update the stateless size.
-        if let WindowType::Window { last_configure, .. } = &mut self.window {
-            if let Some(true) = last_configure.as_ref().map(Self::is_stateless) {
-                self.stateless_size = surface_size;
-            }
+        if let WindowType::Window { last_configure, .. } | WindowType::Dialog { last_configure, .. } =
+            &mut self.window
+            && let Some(true) = last_configure.as_ref().map(Self::is_stateless)
+        {
+            self.stateless_size = surface_size;
         }
 
         // Update the inner frame.
@@ -498,6 +550,8 @@ impl WindowState {
             // the redraw scheduling is done on the caller side.
             let _ = self.set_blur(true);
         }
+
+        self.reload_min_max_hints();
     }
 
     pub(crate) fn set_maximized(&self, maximized: bool) {
@@ -508,7 +562,8 @@ impl WindowState {
 
     pub(crate) fn fullscreen(&self) -> Option<Fullscreen> {
         let is_fullscreen = match &self.window {
-            WindowType::Window { last_configure, .. } => last_configure
+            WindowType::Window { last_configure, .. }
+            | WindowType::Dialog { last_configure, .. } => last_configure
                 .as_ref()
                 .map(|last_configure| last_configure.is_fullscreen())
                 .unwrap_or_default(),
@@ -545,6 +600,7 @@ impl WindowState {
     pub(crate) fn is_maximized(&self) -> bool {
         let last_configure = match &self.window {
             WindowType::Window { last_configure, .. } => last_configure,
+            WindowType::Dialog { last_configure, .. } => last_configure,
             WindowType::Popup { .. } => return false,
         };
         last_configure
@@ -571,40 +627,16 @@ impl WindowState {
         self.resize_increments
     }
 
-    /// Set maximum inner window size.
+    /// Set minimum inner window size.
     pub fn set_min_surface_size(&mut self, size: Option<LogicalSize<u32>>) {
-        let Some(xdg_toplevel) = self.window.xdg_toplevel() else { return };
-
-        // Ensure that the window has the right minimum size.
-        let mut size = size.unwrap_or(MIN_WINDOW_SIZE);
-        size.width = size.width.max(MIN_WINDOW_SIZE.width);
-        size.height = size.height.max(MIN_WINDOW_SIZE.height);
-
-        // Add the borders.
-        let size = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.add_borders(size.width, size.height).into())
-            .unwrap_or(size);
-
-        self.min_surface_size = size;
-        xdg_toplevel.set_min_size(size.width as _, size.height as _);
+        self.min_surface_size = size.unwrap_or_default();
+        self.reload_min_max_hints();
     }
 
     /// Set maximum inner window size.
     pub fn set_max_surface_size(&mut self, size: Option<LogicalSize<u32>>) {
-        let Some(xdg_toplevel) = self.window.xdg_toplevel() else { return };
-
-        let size = size.map(|size| {
-            self.frame
-                .as_ref()
-                .map(|frame| frame.add_borders(size.width, size.height).into())
-                .unwrap_or(size)
-        });
-
         self.max_surface_size = size;
-        let size = size.unwrap_or_default();
-        xdg_toplevel.set_max_size(size.width as _, size.height as _);
+        self.reload_min_max_hints();
     }
 
     /// Set the CSD theme.
@@ -624,8 +656,30 @@ impl WindowState {
 
     /// Reload the hints for minimum and maximum sizes.
     pub fn reload_min_max_hints(&mut self) {
-        self.set_min_surface_size(Some(self.min_surface_size));
-        self.set_max_surface_size(self.max_surface_size);
+        let Some(xdg_toplevel) = self.window.xdg_toplevel() else { return };
+
+        let (mut min, max) = if self.resizable {
+            (self.min_surface_size, self.max_surface_size)
+        } else {
+            (self.stateless_size, Some(self.stateless_size))
+        };
+
+        // Ensure that the window has the right minimum size.
+        min.width = min.width.max(MIN_WINDOW_SIZE.width);
+        min.height = min.height.max(MIN_WINDOW_SIZE.height);
+
+        // Add the borders.
+        let add_borders = |size: LogicalSize<u32>| {
+            self.frame
+                .as_ref()
+                .map(|frame| frame.add_borders(size.width, size.height).into())
+                .unwrap_or(size)
+        };
+
+        let min = add_borders(min);
+        xdg_toplevel.set_min_size(min.width as _, min.height as _);
+        let max = max.map(add_borders).unwrap_or_default();
+        xdg_toplevel.set_max_size(max.width as _, max.height as _);
     }
 
     pub fn show_window_menu(&self, position: LogicalPosition<u32>) {
@@ -790,7 +844,7 @@ impl WindowState {
     }
 
     pub fn parent(&self) -> Option<WindowId> {
-        self.parent
+        self.parent.as_ref().map(|parent| parent.id)
     }
 
     pub fn remove_child(&mut self, child: &WindowId) {

@@ -66,7 +66,7 @@ impl ApplicationHandler for App {
                 buffer.present().expect("Failed to present the softbuffer buffer");
 
                 // For contiguous redraw loop you can request a redraw from here.
-                // window.request_redraw();
+                // surface.window().request_redraw();
             },
             _ => (),
         }
@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
 
     // For alternative loop run options see `pump_events` and `run_on_demand` examples.
-    event_loop.run_app(App::default())?;
+    event_loop.run_app(Box::new(App::default()))?;
 
     Ok(())
 }

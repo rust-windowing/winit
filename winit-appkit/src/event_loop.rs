@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, MainThreadMarker, available};
+use objc2::{AnyThread, MainThreadMarker, available, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
-    NSApplicationWillTerminateNotification, NSDraggingItem, NSWindow,
+    NSApplicationWillTerminateNotification, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardWriting, NSWindow,
 };
 use objc2_core_foundation::{
     CFIndex, CFRunLoopActivity, CGPoint, CGRect, CGSize, kCFRunLoopCommonModes,
@@ -20,11 +21,17 @@ use winit_common::foundation::create_observer;
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
 use winit_core::data_transfer::{
-    DataTransfer, DataTransferId, DataTransferSend, SendData, TransferType, TypeHint,
+    DataTransfer, DataTransferId, DataTransferSend, SendData, TransferType, TypeHint, TypedData,
 };
-use winit_core::error::{CreateWindowError, CustomCursorError, EventLoopError, TransferError};
+use winit_core::error::{
+    CreateWindowError, CustomCursorError, EventLoopError, FetchError, TransferError,
+    UnknownTransfer,
+};
 use winit_core::event::WindowEvent;
-use winit_core::event_loop::pump_events::PumpStatus;
+use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
+use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit_core::event_loop::register::EventLoopExtRegister;
+use winit_core::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit_core::event_loop::{
     ActiveEventLoop as RootActiveEventLoop, AsyncRequestSerial, ControlFlow, DeviceEvents,
     DndAction, DragIcon, EventLoopProvider, EventLoopProxy as CoreEventLoopProxy,
@@ -40,7 +47,10 @@ use super::event::dummy_event;
 use super::monitor;
 use crate::ActivationPolicy;
 use crate::cursor::image_from_icon;
-use crate::dnd::{PasteboardTypeSpec, PasteboardWriter, dnd_actions_to_ns_drag_operation};
+use crate::data_transfer::{
+    Pasteboard, PasteboardType, PasteboardTypeSpec, PasteboardWriter,
+    dnd_actions_to_ns_drag_operation,
+};
 use crate::window::Window;
 
 #[derive(Debug)]
@@ -64,6 +74,15 @@ impl ActiveEventLoop {
 
     pub(crate) fn allows_automatic_window_tabbing(&self) -> bool {
         NSWindow::allowsAutomaticWindowTabbing(self.mtm)
+    }
+
+    fn clipboard_by_id(&self, id: DataTransferId) -> Result<Pasteboard, UnknownTransfer> {
+        let pb = Pasteboard::new(id, NSPasteboard::generalPasteboard(), self.mtm);
+        if self.app_state.data_transfer().clipboard_transfer_id(pb.change_count()) == id {
+            Ok(pb)
+        } else {
+            Err(UnknownTransfer(id))
+        }
     }
 }
 
@@ -140,21 +159,37 @@ impl RootActiveEventLoop for ActiveEventLoop {
         &self,
         id: DataTransferId,
         type_: &dyn TransferType,
-    ) -> Result<AsyncRequestSerial, TransferError> {
-        let Some(pb) = self.app_state.pasteboards().get(id) else {
-            return Err(TransferError::UnknownTransfer(id));
+    ) -> Result<AsyncRequestSerial, FetchError> {
+        let (pb, window_id) = match self.app_state.data_transfer().pasteboards().get(id) {
+            Some((pb, window_id)) => (pb, window_id),
+            None => {
+                let pb = self.clipboard_by_id(id)?;
+                let window_id = self
+                    .app_state
+                    .clipboard_window(self.mtm)
+                    .ok_or_else(|| os_error!("unable to determine focused window"))?;
+                (pb, window_id)
+            },
         };
-        let Some(window_id) = self.app_state.pasteboards().window_id(id) else {
-            return Err(TransferError::Failed);
+
+        let type_ = match type_.cast_ref::<PasteboardType>() {
+            Some(pb_type) => pb_type.clone(),
+            None => {
+                let hint = type_.hint().ok_or(FetchError::TransferType)?;
+                pb.types()
+                    .iter()
+                    .find(|advertised| {
+                        advertised.hint().is_some_and(|haystack| haystack.matches(&hint))
+                    })
+                    .cloned()
+                    .ok_or(FetchError::TransferType)?
+            },
         };
 
         let serial = AsyncRequestSerial::get();
 
-        let Some(type_) = PasteboardTypeSpec::from_dyn(type_) else {
-            return Err(os_error!(format!("Pasteboard does not contain type {type_:?}")).into());
-        };
-
-        let data = Arc::new(pb.with_type(type_));
+        let data: Arc<dyn TypedData> =
+            Arc::new(pb.with_type(PasteboardTypeSpec::PasteboardType(type_)));
 
         self.app_state.maybe_queue_with_handler(move |app, event_loop| {
             app.window_event(event_loop, window_id, WindowEvent::DataTransferReceived {
@@ -167,32 +202,62 @@ impl RootActiveEventLoop for ActiveEventLoop {
         Ok(serial)
     }
 
-    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, TransferError> {
-        let Some(pb) = self.app_state.pasteboards().get(id) else {
-            return Err(TransferError::UnknownTransfer(id));
-        };
+    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, UnknownTransfer> {
+        if let Some((pb, _)) = self.app_state.data_transfer().pasteboards().get(id) {
+            return Ok(Box::new(pb));
+        }
+
+        let pb = self.clipboard_by_id(id)?;
 
         Ok(Box::new(pb))
+    }
+
+    fn clipboard(&self) -> Result<Option<DataTransferId>, TransferError> {
+        let pb = NSPasteboard::generalPasteboard();
+        if pb.types().is_none_or(|types| types.is_empty()) {
+            return Ok(None);
+        }
+
+        Ok(Some(self.app_state.data_transfer().clipboard_transfer_id(pb.changeCount())))
+    }
+
+    fn set_clipboard(&self, send_data: Box<dyn DataTransferSend>) -> Result<(), TransferError> {
+        let mut uris = match send_data.data_for_type(&TypeHint::UriList) {
+            Some(SendData::Uris(uris)) => uris,
+            Some(SendData::String(string)) => vec![string],
+            _ => vec![],
+        }
+        .into_iter()
+        .map(|uri| NSString::from_str(&uri));
+
+        let first_uri = uris.next();
+
+        let mut objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+            vec![ProtocolObject::from_retained(PasteboardWriter::new(send_data, first_uri))];
+
+        for uri in uris {
+            let item = NSPasteboardItem::new();
+            if !item.setString_forType(&uri, unsafe { NSPasteboardTypeFileURL }) {
+                return Err(os_error!("failed to write a URI to a pasteboard item").into());
+            }
+            objects.push(ProtocolObject::from_retained(item));
+        }
+
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        if pb.writeObjects(&NSArray::from_retained_slice(&objects)) {
+            Ok(())
+        } else {
+            Err(os_error!("failed to write to the general pasteboard").into())
+        }
     }
 
     fn set_valid_dnd_actions(
         &self,
         id: DataTransferId,
         actions: &[DndAction],
-    ) -> Result<(), TransferError> {
-        let mut state = self.app_state.drag_state().borrow_mut();
-        let Some(drag_state) = &mut *state else {
-            return Err(TransferError::UnknownTransfer(id));
-        };
-
-        if drag_state.id != id {
-            return Err(TransferError::UnknownTransfer(id));
-        }
-
-        drag_state.valid_actions.clear();
-        drag_state.valid_actions.extend_from_slice(actions);
-
-        Ok(())
+    ) -> Result<(), UnknownTransfer> {
+        self.app_state.data_transfer().set_valid_dnd_actions(id, actions)
     }
 
     fn start_drag(
@@ -210,9 +275,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
                     icon.as_ref().map(|icon| (icon.offset_x, icon.offset_y)).unwrap_or_default();
                 let drag_image = icon.and_then(|icon| image_from_icon(&icon.icon).ok());
 
-                let Some(event) = delegate.window().currentEvent() else {
-                    return Err(TransferError::Failed);
-                };
+                let event = delegate.window().currentEvent().expect("could not find current event");
 
                 let dragging_rect_size = drag_image
                     .as_ref()
@@ -284,19 +347,35 @@ impl RootActiveEventLoop for ActiveEventLoop {
 
                 let pasteboard_items = NSArray::from_retained_slice(&pasteboard_items);
 
-                let session = delegate.window().beginDraggingSessionWithItems_event_source(
-                    &pasteboard_items,
-                    &event,
-                    ProtocolObject::from_ref(&*delegate),
-                );
+                // AppKit can ask the source for its operations while beginning the session.
+                let previous_drag_operations = delegate.view().drag_operations();
+                delegate.view().set_drag_operations(drag_operation);
+
+                let source = ProtocolObject::<dyn NSDraggingSource>::from_ref(&*delegate);
+                // The generated binding panics when AppKit refuses to begin a session,
+                // see https://github.com/madsmtm/objc2/issues/905.
+                // SAFETY: This is the signature of `beginDraggingSessionWithItems:event:source:`,
+                // except that the return value is nullable, and we're on the main thread.
+                let session: Option<Retained<NSDraggingSession>> = unsafe {
+                    msg_send![
+                        delegate.window(),
+                        beginDraggingSessionWithItems: &*pasteboard_items,
+                        event: &*event,
+                        source: source,
+                    ]
+                };
+                let Some(session) = session else {
+                    delegate.view().set_drag_operations(previous_drag_operations);
+                    return Err(os_error!("AppKit refused to begin the dragging session").into());
+                };
 
                 let id = DataTransferId::from_raw(session.draggingSequenceNumber() as i64);
 
-                delegate.view().set_dragging_session(session, drag_operation);
+                delegate.view().set_dragging_session(session);
 
                 Ok(id)
             })
-            .ok_or(TransferError::Failed)?
+            .ok_or_else(|| os_error!("failed to load window {source:?}"))?
     }
 }
 
@@ -445,14 +524,77 @@ impl EventLoop {
     pub fn window_target(&self) -> &dyn RootActiveEventLoop {
         &self.window_target
     }
+}
 
+impl EventLoopProvider for EventLoop {
+    fn run_app(
+        mut self: Box<Self>,
+        mut app: Box<dyn ApplicationHandler>,
+    ) -> Result<(), EventLoopError> {
+        let result = self.run_app_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
+        drop(app);
+        result
+    }
+
+    #[inline(always)]
+    fn pump_events_ext(&mut self) -> Option<&mut dyn EventLoopExtPumpEvents> {
+        Some(self)
+    }
+
+    #[inline(always)]
+    fn run_on_demand_ext(&mut self) -> Option<&mut dyn EventLoopExtRunOnDemand> {
+        Some(self)
+    }
+
+    fn into_register(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtRegister>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    fn into_never_return(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtNeverReturn>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    fn create_proxy(&self) -> CoreEventLoopProxy {
+        self.window_target().create_proxy()
+    }
+
+    fn owned_display_handle(&self) -> CoreOwnedDisplayHandle {
+        self.window_target().owned_display_handle()
+    }
+
+    fn rwh_06_handle(&self) -> &dyn rwh_06::HasDisplayHandle {
+        self.window_target().rwh_06_handle()
+    }
+
+    fn listen_device_events(&self, allowed: DeviceEvents) {
+        self.window_target().listen_device_events(allowed);
+    }
+
+    fn set_control_flow(&self, control_flow: ControlFlow) {
+        self.window_target().set_control_flow(control_flow);
+    }
+
+    fn create_custom_cursor(
+        &self,
+        custom_cursor: CustomCursorSource,
+    ) -> Result<CoreCustomCursor, CustomCursorError> {
+        self.window_target().create_custom_cursor(custom_cursor)
+    }
+}
+
+impl EventLoopExtRunOnDemand for EventLoop {
     // NB: we don't base this on `pump_events` because for `MacOs` we can't support
     // `pump_events` elegantly (we just ask to run the loop for a "short" amount of
     // time and so a layered implementation would end up using a lot of CPU due to
     // redundant wake ups.
-    pub fn run_app_on_demand<A: ApplicationHandler>(
+    fn run_app_on_demand(
         &mut self,
-        app: A,
+        app: &mut dyn ApplicationHandler,
     ) -> Result<(), EventLoopError> {
         self.app_state.clear_exit();
         self.app_state.set_event_handler(app, || {
@@ -478,11 +620,13 @@ impl EventLoop {
 
         Ok(())
     }
+}
 
-    pub fn pump_app_events<A: ApplicationHandler>(
+impl EventLoopExtPumpEvents for EventLoop {
+    fn pump_app_events(
         &mut self,
         timeout: Option<Duration>,
-        app: A,
+        app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
         self.app_state.set_event_handler(app, || {
             autoreleasepool(|_| {
@@ -535,41 +679,6 @@ impl EventLoop {
                 }
             })
         })
-    }
-}
-
-impl EventLoopProvider for EventLoop {
-    fn run_app<A: ApplicationHandler + 'static>(
-        mut self,
-        mut app: A,
-    ) -> Result<(), EventLoopError> {
-        let result = self.run_app_on_demand(&mut app);
-        // SAFETY: unsure that the state is dropped before the exit from the event loop.
-        drop(app);
-        result
-    }
-
-    fn create_proxy(&self) -> CoreEventLoopProxy {
-        self.window_target().create_proxy()
-    }
-
-    fn owned_display_handle(&self) -> CoreOwnedDisplayHandle {
-        self.window_target().owned_display_handle()
-    }
-
-    fn listen_device_events(&self, allowed: DeviceEvents) {
-        self.window_target().listen_device_events(allowed);
-    }
-
-    fn set_control_flow(&self, control_flow: ControlFlow) {
-        self.window_target().set_control_flow(control_flow);
-    }
-
-    fn create_custom_cursor(
-        &self,
-        custom_cursor: CustomCursorSource,
-    ) -> Result<CoreCustomCursor, CustomCursorError> {
-        self.window_target().create_custom_cursor(custom_cursor)
     }
 }
 

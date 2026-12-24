@@ -68,10 +68,7 @@ use super::monitor::{self, MonitorHandle, flip_window_screen_coordinates, get_di
 use super::util::cgerr;
 use super::view::WinitView;
 use super::window::{WinitPanel, WinitWindow, window_id};
-use crate::app_state::DragState;
-use crate::dnd::{
-    dnd_action_to_ns_drag_operation, ns_drag_operation_to_dnd_action, preferred_drag_operation,
-};
+use crate::data_transfer::ns_drag_operation_to_dnd_action;
 use crate::{BlurMaterial, OptionAsAlt, WindowAttributesMacOS, WindowExtMacOS};
 
 #[derive(Debug)]
@@ -135,7 +132,17 @@ pub(crate) struct State {
     /// attributes were set on a [`WindowType::Window`]. Gates the parent-relative coordinate
     /// frame used when applying anchor/gravity/positioner-offset changes.
     anchored: bool,
+    /// Whether this window is placed by the positioner system (and re-placed when its parent
+    /// moves). Unlike `anchored`, this is not the case for a [`WindowType::Dialog`], which only
+    /// uses the parent's coordinate frame.
+    auto_placed: bool,
     positioner: RefCell<WindowPositioner>,
+    /// For a modal [`WindowType::Dialog`]: the parent window it is presented on as a sheet.
+    modal_parent: Option<Retained<NSWindow>>,
+    /// Whether this modal dialog has been handed to its parent with `beginSheet`. Tracked here
+    /// rather than via `sheetParent`, since a sheet queued behind another sheet on the same parent
+    /// has no `sheetParent` until it is actually presented.
+    sheet_begun: Cell<bool>,
 }
 
 define_class!(
@@ -384,10 +391,8 @@ define_class!(
         fn window_did_change_screen(&self, _: Option<&AnyObject>) {
             let _entered = debug_span!("windowDidChangeScreen:").entered();
             let is_simple_fullscreen = self.ivars().is_simple_fullscreen.get();
-            if is_simple_fullscreen {
-                if let Some(screen) = self.window().screen() {
-                    self.window().setFrame_display(screen.frame(), true);
-                }
+            if is_simple_fullscreen && let Some(screen) = self.window().screen() {
+                self.window().setFrame_display(screen.frame(), true);
             }
         }
     }
@@ -444,26 +449,15 @@ define_class!(
             let source_operations = sender.draggingSourceOperationMask();
 
             let transfer_id = DataTransferId::from_raw(sender.draggingSequenceNumber() as i64);
-            vars.app_state.pasteboards().insert(transfer_id, &pb, window_id);
-
-            vars.app_state
-                .drag_state()
-                .replace(Some(DragState { id: transfer_id, valid_actions: vec![] }));
+            let data_transfer = vars.app_state.data_transfer();
+            data_transfer.register_drag(transfer_id, &pb, window_id);
 
             self.queue_event(WindowEvent::DragEntered {
                 id: transfer_id,
                 position: Some(position),
             });
 
-            let drag_state = vars.app_state.drag_state().borrow();
-
-            drag_state
-                .as_ref()
-                .and_then(|drag_state| {
-                    preferred_drag_operation(source_operations, &drag_state.valid_actions)
-                })
-                .map(dnd_action_to_ns_drag_operation)
-                .unwrap_or(NSDragOperation::empty())
+            data_transfer.proposed_drag_operation(source_operations)
         }
 
         #[unsafe(method(wantsPeriodicDraggingUpdates))]
@@ -480,9 +474,8 @@ define_class!(
 
             let vars = self.ivars();
 
-            let Some(transfer_id) =
-                vars.app_state.drag_state().borrow().as_ref().map(|state| state.id)
-            else {
+            let data_transfer = vars.app_state.data_transfer();
+            let Some(transfer_id) = data_transfer.current_drag_id() else {
                 return NSDragOperation::empty();
             };
 
@@ -491,14 +484,14 @@ define_class!(
 
             let source_operations = sender.draggingSourceOperationMask();
 
-            vars.app_state.pasteboards().set_pasteboard(transfer_id, &pb);
+            data_transfer.pasteboards().set_pasteboard(transfer_id, &pb);
 
             let dl = sender.draggingLocation();
             let dl = self.view().convertPoint_fromView(dl, None);
             let position =
                 LogicalPosition::<f64>::from((dl.x, dl.y)).to_physical(self.scale_factor());
 
-            let proposed_action = vars.app_state.proposed_drag_action(source_operations);
+            let proposed_action = data_transfer.proposed_drag_action(source_operations);
 
             self.queue_event(WindowEvent::DragPosition {
                 id: transfer_id,
@@ -506,15 +499,7 @@ define_class!(
                 proposed_action,
             });
 
-            let drag_state = vars.app_state.drag_state().borrow();
-
-            drag_state
-                .as_ref()
-                .and_then(|drag_state| {
-                    preferred_drag_operation(source_operations, &drag_state.valid_actions)
-                })
-                .map(dnd_action_to_ns_drag_operation)
-                .unwrap_or(NSDragOperation::empty())
+            data_transfer.proposed_drag_operation(source_operations)
         }
 
         /// Invoked when the image is released
@@ -531,9 +516,8 @@ define_class!(
 
             let vars = self.ivars();
 
-            let Some(transfer_id) =
-                vars.app_state.drag_state().borrow().as_ref().map(|state| state.id)
-            else {
+            let data_transfer = vars.app_state.data_transfer();
+            let Some(transfer_id) = data_transfer.current_drag_id() else {
                 return false.into();
             };
 
@@ -543,14 +527,14 @@ define_class!(
             let source_operations = sender.draggingSourceOperationMask();
             // let operations = ns_drag_operation_to_dnd_actions(source_operations);
 
-            vars.app_state.pasteboards().set_pasteboard(transfer_id, &pb);
+            data_transfer.pasteboards().set_pasteboard(transfer_id, &pb);
 
             let dl = sender.draggingLocation();
             let dl = self.view().convertPoint_fromView(dl, None);
             let position =
                 LogicalPosition::<f64>::from((dl.x, dl.y)).to_physical(self.scale_factor());
 
-            let proposed_action = vars.app_state.proposed_drag_action(source_operations);
+            let proposed_action = data_transfer.proposed_drag_action(source_operations);
 
             self.queue_event(WindowEvent::DragPosition {
                 id: transfer_id,
@@ -559,7 +543,7 @@ define_class!(
             });
 
             // Check again, in case the application updated
-            let proposed_action = vars.app_state.proposed_drag_action(source_operations);
+            let proposed_action = data_transfer.proposed_drag_action(source_operations);
 
             self.queue_event(WindowEvent::DragDropped { id: transfer_id, proposed_action });
 
@@ -575,8 +559,11 @@ define_class!(
             let _entered = debug_span!("concludeDragOperation:").entered();
             let vars = self.ivars();
 
-            vars.app_state.pasteboards().remove_deloaded_pasteboards();
-            vars.app_state.drag_state().take();
+            let data_transfer = vars.app_state.data_transfer();
+            data_transfer.pasteboards().remove_deloaded_pasteboards();
+            if let Some(id) = data_transfer.current_drag_id() {
+                data_transfer.remove_drag(id);
+            }
         }
 
         /// Invoked when the dragging operation is cancelled
@@ -586,9 +573,8 @@ define_class!(
 
             let vars = self.ivars();
 
-            let Some(transfer_id) =
-                vars.app_state.drag_state().borrow().as_ref().map(|state| state.id)
-            else {
+            let data_transfer = vars.app_state.data_transfer();
+            let Some(transfer_id) = data_transfer.current_drag_id() else {
                 return;
             };
 
@@ -597,7 +583,7 @@ define_class!(
                     sender.draggingPasteboard(),
                     MainThreadMarker::new().unwrap(),
                 );
-                vars.app_state.pasteboards().set_pasteboard(transfer_id, &pb);
+                data_transfer.pasteboards().set_pasteboard(transfer_id, &pb);
 
                 let dl = sender.draggingLocation();
                 let dl = self.view().convertPoint_fromView(dl, None);
@@ -605,7 +591,7 @@ define_class!(
                     LogicalPosition::<f64>::from((dl.x, dl.y)).to_physical(self.scale_factor());
 
                 let source_operations = sender.draggingSourceOperationMask();
-                let proposed_action = vars.app_state.proposed_drag_action(source_operations);
+                let proposed_action = data_transfer.proposed_drag_action(source_operations);
 
                 self.queue_event(WindowEvent::DragPosition {
                     id: transfer_id,
@@ -616,7 +602,7 @@ define_class!(
 
             self.queue_event(WindowEvent::DragLeft { id: transfer_id });
 
-            vars.app_state.drag_state().take();
+            data_transfer.remove_drag(transfer_id);
         }
     }
 
@@ -851,10 +837,10 @@ fn new_window(
             window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         }
 
-        if !attrs.enabled_buttons.contains(WindowButtons::MAXIMIZE) {
-            if let Some(button) = window.standardWindowButton(NSWindowButton::ZoomButton) {
-                button.setEnabled(false);
-            }
+        if !attrs.enabled_buttons.contains(WindowButtons::MAXIMIZE)
+            && let Some(button) = window.standardWindowButton(NSWindowButton::ZoomButton)
+        {
+            button.setEnabled(false);
         }
 
         if !macos_attrs.has_shadow {
@@ -943,12 +929,16 @@ impl WindowDelegate {
             .unwrap_or_default();
 
         let window_type = attrs.window_type();
-        let is_popup = match window_type {
-            WindowType::Window => false,
-            WindowType::Popup => true,
-            _ => panic!("Unknown WindowType"),
-        };
-        let anchored = is_popup || attrs.positioner.is_some();
+        let is_popup = matches!(window_type, WindowType::Popup);
+        let is_dialog = matches!(window_type, WindowType::Dialog);
+        // A modal dialog is presented as a sheet on its parent, which AppKit places itself.
+        let is_modal = is_dialog && attrs.modal;
+        let auto_placed = is_popup || attrs.positioner.is_some();
+        let anchored = auto_placed || (is_dialog && !is_modal);
+        if is_dialog {
+            // A dialog can't be minimized independently of its parent.
+            attrs.enabled_buttons.remove(WindowButtons::MINIMIZE);
+        }
         if is_popup {
             // A popup is an undecorated, non-activating panel with no titlebar buttons. Model it
             // as such so it flows through the existing borderless + panel paths in `new_window`
@@ -965,6 +955,7 @@ impl WindowDelegate {
         let (window, view) = new_window(app_state, &attrs, &macos_attrs, anchored, mtm)
             .ok_or_else(|| os_error!("couldn't create `NSWindow`"))?;
 
+        let mut parent_window = None;
         match attrs.parent_window() {
             Some(rwh_06::RawWindowHandle::AppKit(handle)) => {
                 // SAFETY: Caller ensures the pointer is valid or NULL
@@ -975,17 +966,25 @@ impl WindowDelegate {
                     .window()
                     .ok_or_else(|| os_error!("parent view should be installed in a window"))?;
 
-                // SAFETY: We know that there are no parent -> child -> parent cycles since the only
-                // place in `winit` where we allow making a window a child window is
-                // right here, just after it's been created.
-                unsafe { parent.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
+                // A modal dialog is presented as a sheet instead, once it is shown.
+                if !is_modal {
+                    // SAFETY: We know that there are no parent -> child -> parent cycles since the
+                    // only place in `winit` where we allow making a window a child window is
+                    // right here, just after it's been created.
+                    unsafe { parent.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
+                }
+                parent_window = Some(parent);
             },
             Some(raw) => panic!("invalid raw window handle {raw:?} on macOS"),
             None if is_popup => {
                 return Err(InvalidInput::new("a popup window requires a parent window").into());
             },
+            None if is_dialog => {
+                return Err(InvalidInput::new("a dialog requires a parent window").into());
+            },
             None => (),
         }
+        let modal_parent = parent_window.clone().filter(|_| is_modal);
 
         let surface_resize_increments = match attrs
             .surface_resize_increments
@@ -1027,7 +1026,10 @@ impl WindowDelegate {
             is_borderless_game: Cell::new(macos_attrs.borderless_game),
             window_type,
             anchored,
+            auto_placed,
             positioner: RefCell::new(attrs.positioner.unwrap_or_default()),
+            modal_parent,
+            sheet_begun: Cell::new(false),
         });
         let delegate: Retained<WindowDelegate> = unsafe { msg_send![super(delegate), init] };
 
@@ -1076,9 +1078,20 @@ impl WindowDelegate {
 
         // An anchored window's position is relative to the parent window, and the parent is
         // only attached above, so apply the (translated) position now. Default to the parent's
-        // content top-left when no position was given.
+        // content top-left when no position was given, or center a dialog over its parent.
         if anchored {
-            let position = attrs.position.unwrap_or_else(|| LogicalPosition::new(0.0, 0.0).into());
+            let position = attrs.position.unwrap_or_else(|| match &parent_window {
+                Some(parent) if is_dialog => {
+                    let parent_size = parent.contentRectForFrameRect(parent.frame()).size;
+                    let size = window.frame().size;
+                    LogicalPosition::new(
+                        (parent_size.width - size.width) / 2.0,
+                        (parent_size.height - size.height) / 2.0,
+                    )
+                    .into()
+                },
+                _ => LogicalPosition::new(0.0, 0.0).into(),
+            });
             delegate.set_outer_position(position);
         }
 
@@ -1091,7 +1104,9 @@ impl WindowDelegate {
         // state, since otherwise we'll briefly see the window at normal size
         // before it transitions.
         if attrs.visible {
-            if attrs.active {
+            if delegate.ivars().modal_parent.is_some() {
+                delegate.begin_modal_sheet();
+            } else if attrs.active {
                 // Tightly linked with `app_state::window_activation_hack`
                 window.makeKeyAndOrderFront(None);
             } else {
@@ -1264,7 +1279,32 @@ impl WindowDelegate {
         }
     }
 
+    /// Presents this modal dialog as a sheet on its parent, unless it already is.
+    fn begin_modal_sheet(&self) {
+        let Some(parent) = &self.ivars().modal_parent else { return };
+        if !self.ivars().sheet_begun.replace(true) {
+            parent.beginSheet_completionHandler(self.window(), None);
+        }
+    }
+
+    /// Dismisses this modal dialog's sheet, if it is presented or queued. This must happen before
+    /// the window is closed, otherwise the parent is left believing it still has a sheet attached,
+    /// or presents the closed window once the sheet in front of it is dismissed.
+    pub(crate) fn end_modal_sheet(&self) {
+        let Some(parent) = &self.ivars().modal_parent else { return };
+        if self.ivars().sheet_begun.replace(false) {
+            parent.endSheet(self.window());
+        }
+    }
+
     pub fn set_visible(&self, visible: bool) {
+        if self.ivars().modal_parent.is_some() {
+            match visible {
+                true => self.begin_modal_sheet(),
+                false => self.end_modal_sheet(),
+            }
+            return;
+        }
         match visible {
             true => self.window().makeKeyAndOrderFront(None),
             false => self.window().orderOut(None),
@@ -1382,7 +1422,7 @@ impl WindowDelegate {
     /// this window isn't anchored. If it has no parent, the positioner is resolved relative to
     /// the screen instead of the parent's content area.
     pub(crate) fn reposition(&self) {
-        if !self.ivars().anchored {
+        if !self.ivars().auto_placed {
             return;
         }
 
@@ -1436,7 +1476,7 @@ impl WindowDelegate {
         for child in children.iter() {
             let Some(child_delegate) = child.delegate() else { continue };
             let Ok(child_delegate) = child_delegate.downcast::<WindowDelegate>() else { continue };
-            if child_delegate.ivars().anchored {
+            if child_delegate.ivars().auto_placed {
                 child_delegate.reposition();
             }
         }
@@ -1722,6 +1762,12 @@ impl WindowDelegate {
     }
 
     pub(crate) fn is_zoomed(&self) -> bool {
+        // The temporary style mask below resizes a borderless popup's content view,
+        // which emits `SurfaceResized` on every query.
+        if self.window_type() == WindowType::Popup {
+            return false;
+        }
+
         // because `isZoomed` doesn't work if the window's borderless,
         // we make it resizable temporarily.
         let curr_mask = self.window().styleMask();
@@ -2040,7 +2086,8 @@ impl WindowDelegate {
 
     #[inline]
     pub fn set_decorations(&self, decorations: bool) {
-        if decorations == self.ivars().decorations.get() {
+        if self.window_type() == WindowType::Popup || decorations == self.ivars().decorations.get()
+        {
             return;
         }
 
@@ -2435,12 +2482,11 @@ impl WindowExtMacOS for WindowDelegate {
             tracing::warn!("window tab groups are only available on macOS 10.13+");
             return;
         }
-        if let Some(group) = self.window().tabGroup() {
-            if let Some(windows) = self.window().tabbedWindows() {
-                if index < windows.len() {
-                    group.setSelectedWindow(Some(&windows.objectAtIndex(index)));
-                }
-            }
+        if let Some(group) = self.window().tabGroup()
+            && let Some(windows) = self.window().tabbedWindows()
+            && index < windows.len()
+        {
+            group.setSelectedWindow(Some(&windows.objectAtIndex(index)));
         }
     }
 
@@ -2465,10 +2511,10 @@ impl WindowExtMacOS for WindowDelegate {
         self.ivars().blur_material.set(blur_material);
 
         #[cfg(not(feature = "private-apple-apis"))]
-        if let Some(blur_view) = self.ivars().blur_view.borrow().as_ref() {
-            if let Some(material) = ns_visual_effect_material(blur_material) {
-                blur_view.setMaterial(material);
-            }
+        if let Some(blur_view) = self.ivars().blur_view.borrow().as_ref()
+            && let Some(material) = ns_visual_effect_material(blur_material)
+        {
+            blur_view.setMaterial(material);
         }
     }
 

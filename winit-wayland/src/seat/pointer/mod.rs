@@ -7,7 +7,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use sctk::reexports::client::delegate_dispatch;
-use sctk::reexports::client::protocol::wl_pointer::WlPointer;
+use sctk::reexports::client::protocol::wl_pointer::{AxisSource, WlPointer};
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle, Dispatch};
 use sctk::reexports::protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1;
@@ -23,8 +23,8 @@ use sctk::seat::pointer::{PointerData, PointerEvent, PointerEventKind, PointerHa
 
 use dpi::{LogicalPosition, PhysicalPosition};
 use winit_core::event::{
-    ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerKind, PointerSource,
-    TouchPhase, WindowEvent,
+    ButtonSource, ElementState, EventTime, MouseButton, MouseScrollDelta, PointerKind, PointerSource,
+    ScrollSource, TouchPhase, WindowEvent,
 };
 
 use crate::WindowId;
@@ -114,7 +114,7 @@ impl PointerHandler for WinitState {
                         pressed,
                         seat,
                         serial,
-                        Duration::from_millis(time as u64),
+                        self.timestamp_extender.extend_timestamp_millisecond(time),
                         window_id,
                         &mut self.window_compositor_updates,
                     );
@@ -125,6 +125,7 @@ impl PointerHandler for WinitState {
                         WindowEvent::PointerEntered {
                             primary: true,
                             device_id: None,
+                            event_time: None,
                             position,
                             kind: PointerKind::Mouse,
                         },
@@ -146,25 +147,30 @@ impl PointerHandler for WinitState {
                         WindowEvent::PointerLeft {
                             primary: true,
                             device_id: None,
+                            event_time: None,
                             position: Some(position),
                             kind: PointerKind::Mouse,
                         },
                         window_id,
                     );
                 },
-                PointerEventKind::Motion { .. } => {
+                PointerEventKind::Motion { time } => {
                     self.events_sink.push_window_event(
                         WindowEvent::PointerMoved {
                             primary: true,
                             device_id: None,
+                            event_time: Some(EventTime(
+                                self.timestamp_extender.extend_timestamp_millisecond(time),
+                            )),
                             position,
                             source: PointerSource::Mouse,
+                            history: Vec::new(),
                         },
                         window_id,
                     );
                 },
-                ref kind @ PointerEventKind::Press { button, serial, .. }
-                | ref kind @ PointerEventKind::Release { button, serial, .. } => {
+                ref kind @ PointerEventKind::Press { button, serial, time }
+                | ref kind @ PointerEventKind::Release { button, serial, time } => {
                     // Update the last button serial.
 
                     pointer.winit_data().data().inner.lock().unwrap().latest_button_serial = serial;
@@ -172,6 +178,7 @@ impl PointerHandler for WinitState {
                         // For Gnome (Mutter) and possible others only the Press event serial must
                         // be logged!
                         seat_state.latest_input_serial.set(Some(serial));
+                        window.last_input = Some((seat.clone(), serial));
                     }
 
                     let button = wayland_button_to_winit(button);
@@ -184,6 +191,9 @@ impl PointerHandler for WinitState {
                         WindowEvent::PointerButton {
                             primary: true,
                             device_id: None,
+                            event_time: Some(EventTime(
+                                self.timestamp_extender.extend_timestamp_millisecond(time),
+                            )),
                             state,
                             position,
                             button,
@@ -192,7 +202,7 @@ impl PointerHandler for WinitState {
                         window_id,
                     );
                 },
-                PointerEventKind::Axis { horizontal, vertical, .. } => {
+                PointerEventKind::Axis { horizontal, vertical, time, source } => {
                     // Get the current phase.
                     let mut pointer_data = pointer.winit_data().data().inner.lock().unwrap();
 
@@ -239,8 +249,24 @@ impl PointerHandler for WinitState {
                         )
                     };
 
+                    let source = match source {
+                        Some(AxisSource::Wheel | AxisSource::WheelTilt) => ScrollSource::Wheel,
+                        Some(AxisSource::Finger) => ScrollSource::Finger,
+                        // `Continuous` may be synthesized kinetic scrolling, but also other
+                        // things, so we can't say.
+                        _ => ScrollSource::Unknown,
+                    };
+
                     self.events_sink.push_window_event(
-                        WindowEvent::MouseWheel { device_id: None, delta, phase },
+                        WindowEvent::MouseWheel {
+                            device_id: None,
+                            event_time: Some(EventTime(
+                                self.timestamp_extender.extend_timestamp_millisecond(time),
+                            )),
+                            delta,
+                            phase,
+                            source,
+                        },
                         window_id,
                     )
                 },

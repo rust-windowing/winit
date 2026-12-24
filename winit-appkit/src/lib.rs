@@ -59,7 +59,7 @@
 //!     let app = NSApplication::sharedApplication(mtm);
 //!     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 //!
-//!     // event_loop.run_app(&mut my_app);
+//!     // event_loop.run_app(Box::new(my_app));
 //!     Ok(())
 //! }
 //! ```
@@ -72,7 +72,7 @@ mod util;
 mod app;
 mod app_state;
 mod cursor;
-mod dnd;
+mod data_transfer;
 mod event;
 mod event_loop;
 mod ffi;
@@ -93,7 +93,7 @@ use winit_core::event_loop::ActiveEventLoop;
 use winit_core::monitor::MonitorHandle;
 use winit_core::window::{PlatformWindowAttributes, Window};
 
-pub use self::dnd::{Pasteboard, PasteboardType, PasteboardValue};
+pub use self::data_transfer::{Pasteboard, PasteboardType, PasteboardValue};
 pub use self::event::{physicalkey_to_scancode, scancode_to_physicalkey};
 use self::event_loop::ActiveEventLoop as AppKitActiveEventLoop;
 pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};

@@ -43,6 +43,21 @@ fn main() -> Result<(), impl std::error::Error> {
         context: Context<OwnedDisplayHandle>,
     }
 
+    impl Application {
+        fn move_window(
+            &mut self,
+            (offset_x, offset_y): (i32, i32),
+            window_id: winit::window::WindowId,
+        ) {
+            let window = self.windows.get(&window_id).unwrap().surface.window();
+            if let Ok(mut pos) = window.outer_position() {
+                pos.x += offset_x;
+                pos.y += offset_y;
+                window.set_outer_position(pos.into());
+            }
+        }
+    }
+
     impl ApplicationHandler for Application {
         fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
             let attributes = WindowAttributes::default()
@@ -69,6 +84,15 @@ fn main() -> Result<(), impl std::error::Error> {
 
             match event {
                 WindowEvent::CloseRequested => {
+                    self.windows.remove(&window_id);
+                    self.popups.retain_mut(|id| id != &window_id);
+                    if self.windows.is_empty() {
+                        event_loop.exit();
+                    }
+                },
+                WindowEvent::Destroyed => {
+                    // When a window gets destroyed remove it as well
+                    // otherwise child windows/ popups cannot be destroyed
                     self.windows.remove(&window_id);
                     self.popups.retain_mut(|id| id != &window_id);
                     if self.windows.is_empty() {
@@ -139,6 +163,10 @@ fn main() -> Result<(), impl std::error::Error> {
                             //     self.windows.remove(&l);
                             // }
                         },
+                        KeyCode::ArrowLeft => self.move_window((-10, 0), window_id),
+                        KeyCode::ArrowUp => self.move_window((0, -10), window_id),
+                        KeyCode::ArrowRight => self.move_window((10, 0), window_id),
+                        KeyCode::ArrowDown => self.move_window((0, 10), window_id),
                         _ => (),
                     }
                 },
@@ -195,14 +223,14 @@ fn main() -> Result<(), impl std::error::Error> {
 
     let event_loop = EventLoop::new().unwrap();
     let context = Context::new(event_loop.owned_display_handle()).unwrap();
-    event_loop.run_app(Application {
+    event_loop.run_app(Box::new(Application {
         context,
         parent_window_id: None,
         windows: HashMap::new(),
         popups: Vec::default(),
         position: Default::default(),
         main_window: None,
-    })
+    }))
 }
 
 #[cfg(not(any(x11_platform, macos_platform, windows_platform, wayland_platform)))]
