@@ -38,20 +38,40 @@ with it, the migration guide should be added below the entry, like:
 The migration guide could reference other migration examples in the current
 changelog entry.
 
+### Changed
+
+- Bump MSRV from `1.86` to `1.88`.
+
+### Fixed
+
+- On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
+- On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
+- On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
+- On Wayland, fix tokens from `Window::request_activation_token` not raising the window they are passed to, because they carried no input serial.
+- On Windows, fix the event loop's hidden window being destroyed by a `WM_CLOSE` from another program, after which `EventLoopProxy::wake_up` did nothing and calling `Window` methods such as `set_maximized` from another thread panicked.
+- On X11, avoid panicking when querying the position or size of a destroyed window.
+- On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
+
 ## Unreleased
 
 ### Added
 
+- Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
+  Web, Windows, and X11.
+- Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
 - On Wayland, emit `WindowEvent::Occluded` when the compositor suspends or resumes the window (xdg-shell v6 `suspended` state).
-
-### Fixed
-
-- On Windows, fix a crash occurring when trying to create a DXGI surface on a window that is both fullscreen and always on top.
-- On Wayland, use the touch serial for `Window::drag_window`, `Window::drag_resize_window` and `Window::show_window_menu` when the interaction was started by touch.
-- On Windows, fix a crash when moving a window that owns windows not created by winit, such as native dialogs or application helper windows.
 
 ### Changed
 
-- Removed the `url` dependency from `winit-core`, along with `SendData::from_file_paths`,
-  `TypedData::try_as_file_paths` and `impl From<Vec<url::Url>> for SendData`. Use `SendData::Uris`
-  / `TypedData::try_as_uris` with `file:` URIs instead.
+- Add an `event_time: Option<EventTime>` field to the `WindowEvent` variants `KeyboardInput`,
+  `PointerMoved`, `PointerEntered`, `PointerLeft`, `MouseWheel`, `PointerButton`, `HoldGesture`,
+  `PinchGesture`, `PanGesture`, `DoubleTapGesture`, `RotationGesture` and `TouchpadPressure`. It
+  holds the time at which the input occurred. The time has no fixed origin, so it can only be
+  compared with other event times from the same event loop.
+  To get the time of any event without matching on it, use `WindowEvent::event_time()`.
+- Add a `history: Vec<HistoricalMoveEvent>` field to `WindowEvent::PointerMoved`. It holds the
+  intermediate samples that the platform coalesced into the event, ordered from oldest to newest.
+  It doesn't include the event's own sample. It is filled on Android, iOS and Web, and is empty on
+  other platforms.
+- On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
+  `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.

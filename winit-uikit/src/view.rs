@@ -1,12 +1,13 @@
 #![allow(clippy::unnecessary_cast)]
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, available, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, Message, available, define_class, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect};
-use objc2_foundation::{NSObject, NSSet, NSString};
+use objc2_foundation::{NSObject, NSProcessInfo, NSSet, NSString};
 use objc2_ui_kit::{
     UIEvent, UIForceTouchCapability, UIGestureRecognizer, UIGestureRecognizerDelegate,
     UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer, UIPinchGestureRecognizer,
@@ -15,14 +16,16 @@ use objc2_ui_kit::{
 };
 use tracing::{debug, debug_span, trace_span};
 use winit_core::event::{
-    ButtonSource, ElementState, FingerId, Force, KeyEvent, PointerKind, PointerSource,
-    TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent,
+    ButtonSource, ElementState, EventTime, FingerId, Force, HistoricalMoveEvent, KeyEvent,
+    PointerKind, PointerSource, TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind,
+    TouchPhase, WindowEvent,
 };
 use winit_core::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
+use winit_core::window::WindowId;
 
 use super::app_state::{self, EventWrapper};
-use super::window::WinitUIWindow;
 
+#[derive(Debug)]
 pub struct WinitViewState {
     pinch_gesture_recognizer: RefCell<Option<Retained<UIPinchGestureRecognizer>>>,
     doubletap_gesture_recognizer: RefCell<Option<Retained<UITapGestureRecognizer>>>,
@@ -42,6 +45,7 @@ define_class!(
     #[unsafe(super(UIView, UIResponder, NSObject))]
     #[name = "WinitUIView"]
     #[ivars = WinitViewState]
+    #[derive(Debug)]
     pub(crate) struct WinitView;
 
     /// This documentation attribute makes rustfmt work for some reason?
@@ -50,9 +54,8 @@ define_class!(
         fn draw_rect(&self, rect: CGRect) {
             let _entered = debug_span!("drawRect:").entered();
             let mtm = MainThreadMarker::new().unwrap();
-            let window = self.window().unwrap();
             app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::RedrawRequested,
             });
             let _: () = unsafe { msg_send![super(self), drawRect: rect] };
@@ -72,9 +75,8 @@ define_class!(
             }
             .to_physical(scale_factor);
 
-            let window = self.window().unwrap();
             app_state::handle_nonuser_event(mtm, EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::SurfaceResized(size),
             });
         }
@@ -89,10 +91,9 @@ define_class!(
             // `window` is null when `setContentScaleFactor` is invoked prior to `[UIWindow
             // makeKeyAndVisible]` at window creation time (either manually or internally by
             // UIKit when the `UIView` is first created), in which case we send no events here
-            let window = match self.window() {
-                Some(window) => window,
-                None => return,
-            };
+            if (**self).window().is_none() {
+                return;
+            }
             // `setContentScaleFactor` may be called with a value of 0, which means "reset the
             // content scale factor to a device-specific default value", so we can't use the
             // parameter here. We can query the actual factor using the getter
@@ -110,11 +111,11 @@ define_class!(
                 width: frame.size.width as f64,
                 height: frame.size.height as f64,
             };
-            let window_id = window.id();
+            let window_id = self.id();
             app_state::handle_nonuser_events(
                 mtm,
                 std::iter::once(EventWrapper::ScaleFactorChanged(app_state::ScaleFactorChanged {
-                    window,
+                    view: self.retain(),
                     scale_factor,
                     suggested_size: size.to_physical(scale_factor),
                 }))
@@ -134,33 +135,33 @@ define_class!(
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
-        fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+        fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesBegan:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, event)
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+        fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesMoved:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, event)
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
-        fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+        fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesEnded:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, event)
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
-        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             let _entered = debug_span!("touchesCancelled:withEvent:").entered();
-            self.handle_touches(touches)
+            self.handle_touches(touches, event)
         }
 
         #[unsafe(method(pinchGesture:))]
         fn pinch_gesture(&self, recognizer: &UIPinchGestureRecognizer) {
             let _entered = debug_span!("pinchGesture:").entered();
-            let window = self.window().unwrap();
+            let event_time = current_event_time();
 
             let (phase, delta) = match recognizer.state() {
                 UIGestureRecognizerState::Began => {
@@ -184,8 +185,13 @@ define_class!(
             };
 
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
-                event: WindowEvent::PinchGesture { device_id: None, delta: delta as f64, phase },
+                window_id: self.id(),
+                event: WindowEvent::PinchGesture {
+                    device_id: None,
+                    delta: delta as f64,
+                    phase,
+                    event_time,
+                },
             };
 
             let mtm = MainThreadMarker::new().unwrap();
@@ -195,12 +201,12 @@ define_class!(
         #[unsafe(method(doubleTapGesture:))]
         fn double_tap_gesture(&self, recognizer: &UITapGestureRecognizer) {
             let _entered = debug_span!("doubleTapGesture:").entered();
-            let window = self.window().unwrap();
 
             if recognizer.state() == UIGestureRecognizerState::Ended {
+                let event_time = current_event_time();
                 let gesture_event = EventWrapper::Window {
-                    window_id: window.id(),
-                    event: WindowEvent::DoubleTapGesture { device_id: None },
+                    window_id: self.id(),
+                    event: WindowEvent::DoubleTapGesture { device_id: None, event_time },
                 };
 
                 let mtm = MainThreadMarker::new().unwrap();
@@ -211,7 +217,7 @@ define_class!(
         #[unsafe(method(rotationGesture:))]
         fn rotation_gesture(&self, recognizer: &UIRotationGestureRecognizer) {
             let _entered = debug_span!("rotationGesture:").entered();
-            let window = self.window().unwrap();
+            let event_time = current_event_time();
 
             let (phase, delta) = match recognizer.state() {
                 UIGestureRecognizerState::Began => {
@@ -241,9 +247,10 @@ define_class!(
 
             // Make delta negative to match macos, convert to degrees
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::RotationGesture {
                     device_id: None,
+                    event_time,
                     delta: -delta.to_degrees() as _,
                     phase,
                 },
@@ -256,7 +263,7 @@ define_class!(
         #[unsafe(method(panGesture:))]
         fn pan_gesture(&self, recognizer: &UIPanGestureRecognizer) {
             let _entered = debug_span!("panGesture:").entered();
-            let window = self.window().unwrap();
+            let event_time = current_event_time();
 
             let translation = recognizer.translationInView(Some(self));
 
@@ -294,9 +301,10 @@ define_class!(
             };
 
             let gesture_event = EventWrapper::Window {
-                window_id: window.id(),
+                window_id: self.id(),
                 event: WindowEvent::PanGesture {
                     device_id: None,
+                    event_time,
                     delta: PhysicalPosition::new(dx as _, dy as _),
                     phase,
                 },
@@ -383,9 +391,12 @@ impl WinitView {
         this
     }
 
-    fn window(&self) -> Option<Retained<WinitUIWindow>> {
-        // `WinitView`s should always be installed in a `WinitUIWindow`
-        (**self).window().map(|window| window.downcast().unwrap())
+    /// The id of the winit window this view backs.
+    ///
+    /// This is derived from the view rather than its `UIWindow`, since a dialog's view is
+    /// presented inside its parent's `UIWindow`.
+    pub(crate) fn id(&self) -> WindowId {
+        WindowId::from_raw(self as *const Self as usize)
     }
 
     pub(crate) fn recognize_pinch_gesture(&self, should_recognize: bool) {
@@ -477,44 +488,53 @@ impl WinitView {
         }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>) {
-        let window = self.window().unwrap();
-        let mut touch_events = Vec::new();
-        for touch in touches {
-            let logical_location = touch.locationInView(None);
-            let touch_type = touch.r#type();
-            let force = if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
-                let use_force = match touch_type {
-                    UITouchType::Pencil => true,
-                    _ => {
-                        let trait_collection = self.traitCollection();
-                        trait_collection.forceTouchCapability() == UIForceTouchCapability::Available
-                    },
-                };
+    fn determine_force(&self, touch: &Retained<UITouch>) -> Option<Force> {
+        let touch_type = touch.r#type();
+        if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
+            let use_force = match touch_type {
+                UITouchType::Pencil => true,
+                _ => {
+                    let trait_collection = self.traitCollection();
+                    trait_collection.forceTouchCapability() == UIForceTouchCapability::Available
+                },
+            };
 
-                if use_force {
-                    let force = touch.force();
-                    let max_possible_force = touch.maximumPossibleForce();
-                    Some(Force::Calibrated {
-                        force: force as _,
-                        max_possible_force: max_possible_force as _,
-                    })
-                } else {
-                    None
-                }
+            if use_force {
+                let force = touch.force();
+                let max_possible_force = touch.maximumPossibleForce();
+                Some(Force::Calibrated {
+                    force: force as _,
+                    max_possible_force: max_possible_force as _,
+                })
             } else {
                 None
-            };
-            let touch_id = Retained::as_ptr(&touch) as usize;
+            }
+        } else {
+            None
+        }
+    }
+
+    fn determine_position(&self, touch: &Retained<UITouch>) -> PhysicalPosition<f64> {
+        let logical_location = touch.locationInView(Some(self));
+
+        let scale_factor = self.contentScaleFactor();
+        PhysicalPosition::from_logical::<(f64, f64), f64>(
+            (logical_location.x as _, logical_location.y as _),
+            scale_factor as f64,
+        )
+    }
+
+    fn handle_touches(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+        let mut touch_events = Vec::new();
+        for touch in touches {
+            let event_time = Some(EventTime(Duration::from_secs_f64(touch.timestamp())));
+            let touch_type = touch.r#type();
+            let force = self.determine_force(&touch);
             let phase = touch.phase();
-            let position = {
-                let scale_factor = self.contentScaleFactor();
-                PhysicalPosition::from_logical::<(f64, f64), f64>(
-                    (logical_location.x as _, logical_location.y as _),
-                    scale_factor as f64,
-                )
-            };
-            let window_id = window.id();
+
+            let position = self.determine_position(&touch);
+            let window_id = self.id();
+            let touch_id = Retained::as_ptr(&touch) as usize;
             let finger_id = FingerId::from_raw(touch_id);
 
             let ivars = self.ivars();
@@ -545,6 +565,7 @@ impl WinitView {
                         window_id,
                         event: WindowEvent::PointerEntered {
                             device_id: None,
+                            event_time,
                             primary,
                             position,
                             kind: if let UITouchType::Pencil = touch_type {
@@ -558,6 +579,7 @@ impl WinitView {
                         window_id,
                         event: WindowEvent::PointerButton {
                             device_id: None,
+                            event_time,
                             primary,
                             state: ElementState::Pressed,
                             position,
@@ -576,26 +598,68 @@ impl WinitView {
                     });
                 },
                 UITouchPhase::Moved => {
-                    let (primary, source) = if let UITouchType::Pencil = touch_type {
-                        let tool_data = self.tablet_tool_data_for_pencil(&touch);
-                        (true, PointerSource::TabletTool {
-                            kind: TabletToolKind::Pencil,
-                            data: tool_data,
-                        })
+                    // `finger_id` is passed in instead of derived from `touch`, because the
+                    // coalesced touches are separate `UITouch` objects with their own address.
+                    fn pointer_source(
+                        _self: &WinitView,
+                        touch: &Retained<UITouch>,
+                        finger_id: FingerId,
+                        force: Option<Force>,
+                    ) -> PointerSource {
+                        if let UITouchType::Pencil = touch.r#type() {
+                            let tool_data = _self.tablet_tool_data_for_pencil(touch);
+                            PointerSource::TabletTool {
+                                kind: TabletToolKind::Pencil,
+                                data: tool_data,
+                            }
+                        } else {
+                            PointerSource::Touch { finger_id, force }
+                        }
+                    }
+
+                    let primary = if let UITouchType::Pencil = touch_type {
+                        true
                     } else {
-                        (ivars.primary_finger.get().unwrap() == finger_id, PointerSource::Touch {
-                            finger_id,
-                            force,
-                        })
+                        ivars.primary_finger.get().unwrap() == finger_id
                     };
+                    let source = pointer_source(self, &touch, finger_id, force);
+
+                    let historical_events = event
+                        .and_then(|event| {
+                            event.coalescedTouchesForTouch(&touch).map(|touch_events| {
+                                // The last coalesced touch is the sample of the main touch
+                                // itself, which is already reported by this event.
+                                let count = touch_events.len().saturating_sub(1);
+                                let mut vec = Vec::with_capacity(count);
+                                for touch in touch_events.iter().take(count) {
+                                    let event_time =
+                                        EventTime(Duration::from_secs_f64(touch.timestamp()));
+                                    let source = pointer_source(
+                                        self,
+                                        &touch,
+                                        finger_id,
+                                        self.determine_force(&touch),
+                                    );
+                                    vec.push(HistoricalMoveEvent::new(
+                                        event_time,
+                                        self.determine_position(&touch),
+                                        source,
+                                    ));
+                                }
+                                vec
+                            })
+                        })
+                        .unwrap_or_default();
 
                     touch_events.push(EventWrapper::Window {
                         window_id,
                         event: WindowEvent::PointerMoved {
                             device_id: None,
+                            event_time,
                             primary,
                             position,
                             source,
+                            history: historical_events,
                         },
                     });
                 },
@@ -617,6 +681,7 @@ impl WinitView {
                             window_id,
                             event: WindowEvent::PointerButton {
                                 device_id: None,
+                                event_time,
                                 primary,
                                 state: ElementState::Released,
                                 position,
@@ -639,6 +704,7 @@ impl WinitView {
                         window_id,
                         event: WindowEvent::PointerLeft {
                             device_id: None,
+                            event_time,
                             primary,
                             position: Some(position),
                             kind: if let UITouchType::Pencil = touch_type {
@@ -683,9 +749,9 @@ impl WinitView {
     }
 
     fn handle_insert_text(&self, text: &NSString) {
-        let window = self.window().unwrap();
-        let window_id = window.id();
+        let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
+        let event_time = current_event_time();
         // send individual events for each character
         app_state::handle_nonuser_events(
             mtm,
@@ -696,6 +762,7 @@ impl WinitView {
                     window_id,
                     event: WindowEvent::KeyboardInput {
                         device_id: None,
+                        event_time,
                         event: KeyEvent {
                             text: if state == ElementState::Pressed {
                                 Some(text.clone())
@@ -722,15 +789,16 @@ impl WinitView {
     }
 
     fn handle_delete_backward(&self) {
-        let window = self.window().unwrap();
-        let window_id = window.id();
+        let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
+        let event_time = current_event_time();
         app_state::handle_nonuser_events(
             mtm,
             [ElementState::Pressed, ElementState::Released].map(|state| EventWrapper::Window {
                 window_id,
                 event: WindowEvent::KeyboardInput {
                     device_id: None,
+                    event_time,
                     event: KeyEvent {
                         state,
                         logical_key: Key::Named(NamedKey::Backspace),
@@ -746,4 +814,11 @@ impl WinitView {
             }),
         );
     }
+}
+
+/// The current time, for events where UIKit doesn't provide a timestamp.
+///
+/// This is on the same clock as `UIEvent.timestamp` and `UITouch.timestamp`.
+fn current_event_time() -> Option<EventTime> {
+    Some(EventTime(Duration::from_secs_f64(NSProcessInfo::processInfo().systemUptime())))
 }

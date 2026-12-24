@@ -39,6 +39,7 @@ use crate::atoms::{
     _NET_WM_WINDOW_TYPE, _XEMBED, AtomName, CARD32, UTF8_STRING, WM_CHANGE_STATE,
     WM_CLIENT_MACHINE, WM_DELETE_WINDOW, WM_PROTOCOLS, WM_STATE, XdndAware,
 };
+use crate::data_transfer::ClipboardSelectionType;
 use crate::event_loop::{
     ALL_MASTER_DEVICES, ActivationItem, ActiveEventLoop, CookieResultExt, ICONIC_STATE, VoidCookie,
     WakeSender, X11Error, xinput_fp1616_to_float,
@@ -74,6 +75,7 @@ impl Window {
                 Ok(Window(window))
             },
             WindowType::Popup => Err(CreateWindowError::PopupNotSupported),
+            WindowType::Dialog => Err(CreateWindowError::DialogNotSupported),
             _ => panic!("Unknown WindowType"),
         }
     }
@@ -704,6 +706,12 @@ impl UnownedWindow {
                 .ignore_error();
             }
 
+            // Request the initial copy paste targets
+            for (serial, clipboard) in ClipboardSelectionType::iter().enumerate() {
+                let mut data_transfer = event_loop.data_transfer_state.borrow_mut();
+                data_transfer.request_updated_targets(clipboard, window.xwindow, serial as _);
+            }
+
             // WM_CLASS must be set *before* mapping the window, as per ICCCM!
             {
                 let (instance, class) = if let Some(name) = x11_attributes.name {
@@ -1147,7 +1155,7 @@ impl UnownedWindow {
                         .expect("failed to set video mode");
                 }
 
-                let window_position = self.outer_position_physical();
+                let window_position = self.outer_position_physical()?;
                 self.shared_state_lock().restore_position = Some(window_position);
                 let monitor_origin: (i32, i32) = monitor.position;
                 self.set_position_inner(monitor_origin.0, monitor_origin.1)
@@ -1239,7 +1247,7 @@ impl UnownedWindow {
         // Check if the self is on this monitor
         let monitor = self.shared_state_lock().last_monitor.clone();
         if monitor.name == new_monitor.name {
-            let (width, height) = self.surface_size_physical();
+            let Ok((width, height)) = self.surface_size_physical() else { return };
             let (new_width, new_height) = self.adjust_for_dpi(
                 // If we couldn't determine the previous scale
                 // factor (e.g., because all monitors were closed
@@ -1504,56 +1512,40 @@ impl UnownedWindow {
         Some(self.shared_state_lock().visibility == Visibility::Yes)
     }
 
-    fn update_cached_frame_extents(&self) {
-        let extents = self.xconn.get_frame_extents_heuristic(self.xwindow, self.root);
-        self.shared_state_lock().frame_extents = Some(extents);
+    pub(crate) fn frame_extents(&self) -> Result<util::FrameExtentsHeuristic, X11Error> {
+        let mut state = self.shared_state_lock();
+        if let Some(extents) = &state.frame_extents {
+            return Ok(extents.clone());
+        }
+        let extents = self.xconn.get_frame_extents_heuristic(self.xwindow, self.root)?;
+        state.frame_extents = Some(extents.clone());
+        Ok(extents)
     }
 
     pub(crate) fn invalidate_cached_frame_extents(&self) {
         self.shared_state_lock().frame_extents.take();
     }
 
-    pub(crate) fn outer_position_physical(&self) -> (i32, i32) {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (x, y) = self.inner_position_physical();
-            extents.inner_pos_to_outer(x, y)
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_position_physical()
-        }
+    fn outer_position_physical(&self) -> Result<(i32, i32), X11Error> {
+        let extents = self.frame_extents()?;
+        let (x, y) = self.inner_position_physical()?;
+        Ok(extents.inner_pos_to_outer(x, y))
     }
 
     #[inline]
     pub fn outer_position(&self) -> Result<PhysicalPosition<i32>, RequestError> {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (x, y) = self.inner_position_physical();
-            Ok(extents.inner_pos_to_outer(x, y).into())
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_position()
-        }
+        Ok(self.outer_position_physical().map_err(|err| os_error!(err))?.into())
     }
 
-    fn inner_position_physical(&self) -> (i32, i32) {
-        // This should be okay to unwrap since the only error XTranslateCoordinates can return
-        // is BadWindow, and if the window handle is bad we have bigger problems.
+    fn inner_position_physical(&self) -> Result<(i32, i32), X11Error> {
         self.xconn
             .translate_coords_root(self.xwindow, self.root)
             .map(|coords| (coords.dst_x.into(), coords.dst_y.into()))
-            .unwrap()
     }
 
     #[inline]
     pub fn surface_position(&self) -> PhysicalPosition<i32> {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            extents.surface_position().into()
-        } else {
-            self.update_cached_frame_extents();
-            self.surface_position()
-        }
+        self.frame_extents().map(|extents| extents.surface_position().into()).unwrap_or_default()
     }
 
     pub(crate) fn set_position_inner(
@@ -1564,14 +1556,9 @@ impl UnownedWindow {
         // There are a few WMs that set client area position rather than window position, so
         // we'll translate for consistency.
         if util::wm_name_is_one_of(&["Enlightenment", "FVWM"]) {
-            let extents = self.shared_state_lock().frame_extents.clone();
-            if let Some(extents) = extents {
-                x += cast_dimension_to_hint(extents.frame_extents.left);
-                y += cast_dimension_to_hint(extents.frame_extents.top);
-            } else {
-                self.update_cached_frame_extents();
-                return self.set_position_inner(x, y);
-            }
+            let extents = self.frame_extents()?;
+            x += cast_dimension_to_hint(extents.frame_extents.left);
+            y += cast_dimension_to_hint(extents.frame_extents.top);
         }
 
         self.xconn
@@ -1590,30 +1577,23 @@ impl UnownedWindow {
         self.set_position_physical(x, y);
     }
 
-    pub(crate) fn surface_size_physical(&self) -> (u32, u32) {
-        // This should be okay to unwrap since the only error XGetGeometry can return
-        // is BadWindow, and if the window handle is bad we have bigger problems.
-        self.xconn
-            .get_geometry(self.xwindow)
-            .map(|geo| (geo.width.into(), geo.height.into()))
-            .unwrap()
+    fn surface_size_physical(&self) -> Result<(u32, u32), X11Error> {
+        self.xconn.get_geometry(self.xwindow).map(|geo| (geo.width.into(), geo.height.into()))
     }
 
     #[inline]
     pub fn surface_size(&self) -> PhysicalSize<u32> {
-        self.surface_size_physical().into()
+        self.surface_size_physical().unwrap_or_default().into()
     }
 
     #[inline]
     pub fn outer_size(&self) -> PhysicalSize<u32> {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (width, height) = self.surface_size_physical();
-            extents.surface_size_to_outer(width, height).into()
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_size()
-        }
+        let Ok(extents) = self.frame_extents() else { return PhysicalSize::default() };
+        // The window can disappear even when we have cached its frame.
+        let Ok((width, height)) = self.surface_size_physical() else {
+            return PhysicalSize::default();
+        };
+        extents.surface_size_to_outer(width, height).into()
     }
 
     fn safe_area(&self) -> PhysicalInsets<u32> {
@@ -1825,11 +1805,11 @@ impl UnownedWindow {
                 );
 
                 #[allow(clippy::mutex_atomic)]
-                if SelectedCursor::Named(icon) != old_cursor && *self.cursor_visible.lock().unwrap()
+                if SelectedCursor::Named(icon) != old_cursor
+                    && *self.cursor_visible.lock().unwrap()
+                    && let Err(err) = self.xconn.set_cursor_icon(self.xwindow, Some(icon))
                 {
-                    if let Err(err) = self.xconn.set_cursor_icon(self.xwindow, Some(icon)) {
-                        tracing::error!("failed to set cursor icon: {err}");
-                    }
+                    tracing::error!("failed to set cursor icon: {err}");
                 }
             },
             Cursor::Custom(cursor) => {
@@ -1842,10 +1822,10 @@ impl UnownedWindow {
                 };
 
                 #[allow(clippy::mutex_atomic)]
-                if *self.cursor_visible.lock().unwrap() {
-                    if let Err(err) = self.xconn.set_custom_cursor(self.xwindow, cursor) {
-                        tracing::error!("failed to set window icon: {err}");
-                    }
+                if *self.cursor_visible.lock().unwrap()
+                    && let Err(err) = self.xconn.set_custom_cursor(self.xwindow, cursor)
+                {
+                    tracing::error!("failed to set window icon: {err}");
                 }
 
                 *self.selected_cursor.lock().unwrap() = SelectedCursor::Custom(cursor.clone());
@@ -2052,7 +2032,7 @@ impl UnownedWindow {
             .query_pointer(self.xwindow, util::VIRTUAL_CORE_POINTER)
             .map_err(|err| os_error!(err))?;
 
-        let window_position = self.inner_position_physical();
+        let window_position = self.inner_position_physical().map_err(|err| os_error!(err))?;
 
         let atoms = self.xconn.atoms();
         let message = atoms[_NET_WM_MOVERESIZE];

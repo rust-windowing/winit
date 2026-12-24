@@ -19,12 +19,17 @@ use tracing::warn;
 use winit_common::xkb::Context;
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
-use winit_core::data_transfer::{DataTransfer, DataTransferId, TransferType};
+use winit_core::data_transfer::{DataTransfer, DataTransferId, DataTransferSend, TransferType};
 use winit_core::error::{
-    CreateWindowError, CustomCursorError, EventLoopError, NotSupportedError, TransferError,
+    CreateWindowError, CustomCursorError, EventLoopError, FetchError, NotSupportedError,
+    TransferError, UnknownTransfer,
 };
 use winit_core::event::{DeviceId, StartCause, WindowEvent};
-use winit_core::event_loop::pump_events::PumpStatus;
+use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
+use winit_core::event_loop::primary_selection::PrimarySelectionExt;
+use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit_core::event_loop::register::EventLoopExtRegister;
+use winit_core::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit_core::event_loop::{
     ActiveEventLoop as RootActiveEventLoop, AsyncRequestSerial, ControlFlow, DeviceEvents,
     DndAction, EventLoopProvider, EventLoopProxy as CoreEventLoopProxy, EventLoopProxyProvider,
@@ -43,13 +48,13 @@ use crate::atoms::{
     _NET_WM_PING, _NET_WM_SYNC_REQUEST, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, Atoms,
     WM_DELETE_WINDOW,
 };
-use crate::dnd::Dnd;
+use crate::data_transfer::{ClipboardSelectionType, DataTransferState};
 use crate::event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
 use crate::ime::{self, Ime, ImeCreationError, ImeSender};
 use crate::util::{self, CustomCursor};
 use crate::window::{UnownedWindow, Window};
 use crate::xdisplay::{XConnection, XError, XNotSupported};
-use crate::{Selection, SelectionType, XlibErrorHook, ffi, xsettings};
+use crate::{Selection, XlibErrorHook, ffi, xsettings};
 
 // Xinput constants not defined in x11rb
 pub(crate) const ALL_DEVICES: u16 = 0;
@@ -174,7 +179,7 @@ impl<T> PeekableReceiver<T> {
 #[derive(Debug)]
 pub struct ActiveEventLoop {
     pub(crate) xconn: Arc<XConnection>,
-    pub(crate) dnd: RefCell<Dnd>,
+    pub(crate) data_transfer_state: RefCell<DataTransferState>,
     pub(crate) wm_delete_window: xproto::Atom,
     pub(crate) net_wm_ping: xproto::Atom,
     pub(crate) net_wm_sync_request: xproto::Atom,
@@ -236,8 +241,6 @@ impl EventLoop {
         let net_wm_ping = atoms[_NET_WM_PING];
         let net_wm_sync_request = atoms[_NET_WM_SYNC_REQUEST];
 
-        let dnd = Dnd::new(Arc::clone(&xconn)).into();
-
         let (ime_sender, ime_receiver) = mpsc::channel();
         let (ime_event_sender, ime_event_receiver) = mpsc::channel();
         // Input methods will open successfully without setting the locale, but it won't be
@@ -292,7 +295,15 @@ impl EventLoop {
             .extension_information(xkb::X11_EXTENSION_NAME)
             .map_err(|err| os_error!(X11Error::from(err)))?
             .ok_or_else(|| NotSupportedError::new("the X11 backend requires XKB 1.0 or newer"))?;
+        let xfixesext = xconn
+            .xcb_connection()
+            .extension_information(x11rb::protocol::xfixes::X11_EXTENSION_NAME)
+            .map_err(|err| os_error!(X11Error::from(err)))?
+            .ok_or_else(|| {
+                NotSupportedError::new("the X11 backend requires the XFixes extension")
+            })?;
 
+        let data_transfer_state = DataTransferState::new(Arc::clone(&xconn)).into();
         // Check for XInput2 support.
         xconn
             .xcb_connection()
@@ -364,7 +375,7 @@ impl EventLoop {
 
         let window_target = ActiveEventLoop {
             ime,
-            dnd,
+            data_transfer_state,
             root,
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
@@ -399,6 +410,7 @@ impl EventLoop {
             xfiltered_modifiers: VecDeque::with_capacity(MAX_MOD_REPLAY_LEN),
             xmodmap,
             xkbext,
+            xfixesext,
             xkb_context,
             num_touch: 0,
             held_key_press: None,
@@ -406,6 +418,7 @@ impl EventLoop {
             active_window: None,
             modifiers: Default::default(),
             is_composing: false,
+            timestamp_extender: Default::default(),
         };
 
         // Register for device hotplug events
@@ -449,74 +462,16 @@ impl EventLoop {
         &self.event_processor.target
     }
 
-    pub fn run_app_on_demand<A: ApplicationHandler>(
-        &mut self,
-        mut app: A,
-    ) -> Result<(), EventLoopError> {
-        self.event_processor.target.clear_exit();
-        let exit = loop {
-            match self.pump_app_events(None, &mut app) {
-                PumpStatus::Exit(0) => {
-                    break Ok(());
-                },
-                PumpStatus::Exit(code) => {
-                    break Err(EventLoopError::ExitFailure(code));
-                },
-                _ => {
-                    continue;
-                },
-            }
-        };
-
-        // Applications aren't allowed to carry windows between separate
-        // `run_on_demand` calls but if they have only just dropped their
-        // windows we need to make sure those last requests are sent to the
-        // X Server.
-        self.event_processor
-            .target
-            .x_connection()
-            .sync_with_server()
-            .map_err(|x_err| EventLoopError::Os(os_error!(X11Error::Xlib(x_err))))?;
-
-        exit
-    }
-
-    pub fn pump_app_events<A: ApplicationHandler>(
-        &mut self,
-        timeout: Option<Duration>,
-        mut app: A,
-    ) -> PumpStatus {
-        if !self.loop_running {
-            self.loop_running = true;
-
-            // run the initial loop iteration
-            self.single_iteration(&mut app, StartCause::Init);
-        }
-
-        // Consider the possibility that the `StartCause::Init` iteration could
-        // request to Exit.
-        if !self.exiting() {
-            self.poll_events_with_timeout(timeout, &mut app);
-        }
-        if let Some(code) = self.exit_code() {
-            self.loop_running = false;
-
-            PumpStatus::Exit(code)
-        } else {
-            PumpStatus::Continue
-        }
-    }
-
     fn has_pending(&mut self) -> bool {
         self.event_processor.poll()
             || self.state.proxy_wake_up
             || self.redraw_receiver.has_incoming()
     }
 
-    fn poll_events_with_timeout<A: ApplicationHandler>(
+    fn poll_events_with_timeout(
         &mut self,
         mut timeout: Option<Duration>,
-        app: &mut A,
+        app: &mut dyn ApplicationHandler,
     ) {
         let start = Instant::now();
 
@@ -579,7 +534,7 @@ impl EventLoop {
         self.single_iteration(app, cause);
     }
 
-    fn single_iteration<A: ApplicationHandler>(&mut self, app: &mut A, cause: StartCause) {
+    fn single_iteration(&mut self, app: &mut dyn ApplicationHandler, cause: StartCause) {
         app.new_events(&self.event_processor.target, cause);
 
         // NB: For consistency all platforms must call `can_create_surfaces` even though X11
@@ -640,7 +595,7 @@ impl EventLoop {
         app.about_to_wait(&self.event_processor.target);
     }
 
-    fn drain_events<A: ApplicationHandler>(&mut self, app: &mut A) {
+    fn drain_events(&mut self, app: &mut dyn ApplicationHandler) {
         let mut xev = MaybeUninit::uninit();
 
         while let Some(xev) = self.event_processor.poll_one_event(&mut xev) {
@@ -666,14 +621,41 @@ impl EventLoop {
 }
 
 impl EventLoopProvider for EventLoop {
-    fn run_app<A: ApplicationHandler + 'static>(
-        mut self,
-        mut app: A,
+    fn run_app(
+        mut self: Box<Self>,
+        mut app: Box<dyn ApplicationHandler>,
     ) -> Result<(), EventLoopError> {
-        let result = self.run_app_on_demand(&mut app);
-        // SAFETY: unsure that the state is dropped before the exit from the event loop.
+        let result = self.run_app_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
         drop(app);
         result
+    }
+
+    #[inline(always)]
+    fn pump_events_ext(&mut self) -> Option<&mut dyn EventLoopExtPumpEvents> {
+        Some(self)
+    }
+
+    #[inline(always)]
+    fn run_on_demand_ext(&mut self) -> Option<&mut dyn EventLoopExtRunOnDemand> {
+        Some(self)
+    }
+
+    fn into_register(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtRegister>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    fn into_never_return(
+        self: Box<Self>,
+    ) -> Result<Box<dyn EventLoopExtNeverReturn>, Box<dyn EventLoopProvider>> {
+        Err(self)
+    }
+
+    #[inline(always)]
+    fn as_fd_ext(&self) -> Option<&dyn std::os::fd::AsFd> {
+        Some(self)
     }
 
     fn create_proxy(&self) -> CoreEventLoopProxy {
@@ -682,6 +664,10 @@ impl EventLoopProvider for EventLoop {
 
     fn owned_display_handle(&self) -> CoreOwnedDisplayHandle {
         self.window_target().owned_display_handle()
+    }
+
+    fn rwh_06_handle(&self) -> &dyn rwh_06::HasDisplayHandle {
+        self.window_target().rwh_06_handle()
     }
 
     fn listen_device_events(&self, allowed: DeviceEvents) {
@@ -697,6 +683,68 @@ impl EventLoopProvider for EventLoop {
         custom_cursor: CustomCursorSource,
     ) -> Result<CoreCustomCursor, CustomCursorError> {
         self.window_target().create_custom_cursor(custom_cursor)
+    }
+}
+
+impl EventLoopExtPumpEvents for EventLoop {
+    fn pump_app_events(
+        &mut self,
+        timeout: Option<Duration>,
+        app: &mut dyn ApplicationHandler,
+    ) -> PumpStatus {
+        if !self.loop_running {
+            self.loop_running = true;
+
+            // run the initial loop iteration
+            self.single_iteration(app, StartCause::Init);
+        }
+
+        // Consider the possibility that the `StartCause::Init` iteration could
+        // request to Exit.
+        if !self.exiting() {
+            self.poll_events_with_timeout(timeout, app);
+        }
+        if let Some(code) = self.exit_code() {
+            self.loop_running = false;
+
+            PumpStatus::Exit(code)
+        } else {
+            PumpStatus::Continue
+        }
+    }
+}
+
+impl EventLoopExtRunOnDemand for EventLoop {
+    fn run_app_on_demand(
+        &mut self,
+        app: &mut dyn ApplicationHandler,
+    ) -> Result<(), EventLoopError> {
+        self.event_processor.target.clear_exit();
+        let exit = loop {
+            match self.pump_app_events(None, app) {
+                PumpStatus::Exit(0) => {
+                    break Ok(());
+                },
+                PumpStatus::Exit(code) => {
+                    break Err(EventLoopError::ExitFailure(code));
+                },
+                _ => {
+                    continue;
+                },
+            }
+        };
+
+        // Applications aren't allowed to carry windows between separate
+        // `run_on_demand` calls but if they have only just dropped their
+        // windows we need to make sure those last requests are sent to the
+        // X Server.
+        self.event_processor
+            .target
+            .x_connection()
+            .sync_with_server()
+            .map_err(|x_err| EventLoopError::Os(os_error!(X11Error::Xlib(x_err))))?;
+
+        exit
     }
 }
 
@@ -748,6 +796,51 @@ impl ActiveEventLoop {
 
     pub(crate) fn exit_code(&self) -> Option<i32> {
         self.exit.get()
+    }
+
+    /// We must choose a window to get the clipboard from or attach it to. Currently choose the
+    /// focused window (TODO: better strategy?).
+    pub(crate) fn clipboard_window(&self) -> Option<xproto::Window> {
+        self.windows
+            .borrow()
+            .iter()
+            .find(|(_, window)| window.upgrade().is_some_and(|window| window.has_focus()))
+            .map(|(id, _)| id.into_raw() as _)
+            .or_else(|| {
+                self.windows
+                    .borrow()
+                    .iter()
+                    .find(|(_, window)| window.upgrade().is_some())
+                    .map(|(id, _)| id.into_raw() as _)
+            })
+    }
+
+    fn read_clipboard(
+        &self,
+        clipboard: ClipboardSelectionType,
+    ) -> Result<Option<DataTransferId>, TransferError> {
+        let selection = clipboard.selection_atom(self.xconn.atoms());
+        if self.xconn.selection_owner(selection).map_err(|err| os_error!(err))?.is_none() {
+            return Ok(None);
+        }
+
+        let mut data_transfer = self.data_transfer_state.borrow_mut();
+
+        Ok(Some(data_transfer.request_clipboard_read(clipboard)))
+    }
+
+    fn write_clipboard(
+        &self,
+        clipboard: ClipboardSelectionType,
+        send_data: Box<dyn DataTransferSend>,
+    ) -> Result<(), TransferError> {
+        let Some(xwindow) = self.clipboard_window() else {
+            return Err(os_error!("no active window").into());
+        };
+        let mut data_transfer = self.data_transfer_state.borrow_mut();
+        data_transfer.set_clipboard(xwindow, send_data, clipboard);
+
+        Ok(())
     }
 }
 
@@ -816,86 +909,90 @@ impl RootActiveEventLoop for ActiveEventLoop {
         self
     }
 
-    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, TransferError> {
-        let dnd = self.dnd.borrow();
+    fn data_transfer(&self, id: DataTransferId) -> Result<Box<dyn DataTransfer>, UnknownTransfer> {
+        let data_transfer = self.data_transfer_state.borrow();
 
-        if dnd.state().is_none_or(|state| state.transfer_id != id) {
-            return Err(TransferError::UnknownTransfer(id));
+        if let Some(state) = data_transfer.state()
+            && state.transfer_id == id
+        {
+            return Ok(Box::new(Selection::new(state.types.clone())));
         }
 
-        let Some(state) = dnd.state() else {
-            return Err(TransferError::Failed);
-        };
+        if let Some(clipboard) = data_transfer.resolve_clipboard_type(id) {
+            return Ok(Box::new(
+                data_transfer.get_clipboard(clipboard).get_types(self.x_connection().atoms()),
+            ));
+        }
 
-        Ok(Box::new(Selection::new(state.types.clone())))
+        Err(UnknownTransfer(id))
     }
 
     fn fetch_data_transfer(
         &self,
         id: DataTransferId,
         type_: &dyn TransferType,
-    ) -> Result<AsyncRequestSerial, TransferError> {
-        let mut dnd = self.dnd.borrow_mut();
+    ) -> Result<AsyncRequestSerial, FetchError> {
+        let mut data_transfer = self.data_transfer_state.borrow_mut();
 
-        let serial = AsyncRequestSerial::get();
-
-        let type_ = type_
-            .cast_ref::<SelectionType>()
-            .or_else(|| dnd.find_type_by_hint(type_.hint()?))
-            .cloned()
-            .ok_or(TransferError::Failed)?;
-
-        let new_convert_selection = {
-            let Some(state) = dnd.state_mut() else {
-                return Err(TransferError::Failed);
-            };
-
-            if state.transfer_id != id {
-                return Err(TransferError::UnknownTransfer(id));
-            }
-
-            // If it's non-empty, assume that we're still waiting on some other fetch operation.
-            // The `SelectionNotify` handler will send a new `convert_selection` event if any
-            // more are on the stack.
-            let should_emit_convert_selection = state.pending_fetch_types.is_empty();
-
-            let atom = type_.atom();
-
-            state.pending_fetch_types.push_back((serial, type_));
-
-            should_emit_convert_selection.then_some((
-                state.target_window,
-                self.xconn.timestamp(),
-                atom,
-            ))
-        };
-
-        if let Some((window, time, new_type)) = new_convert_selection {
-            // This results in the `SelectionNotify` event
-            dnd.convert_selection(window, time, new_type);
+        if let Some(state) = data_transfer.state()
+            && state.transfer_id == id
+        {
+            return data_transfer.fetch_dnd_data_transfer(type_);
         }
 
-        Ok(serial)
+        if let Some(clipboard) = data_transfer.resolve_clipboard_type(id) {
+            let clip_win = self
+                .clipboard_window()
+                .ok_or_else(|| os_error!("unable to determine focused window"))?;
+            data_transfer.fetch_clipboard_data_transfer(clipboard, type_, clip_win)
+        } else {
+            Err(FetchError::UnknownTransfer(id))
+        }
     }
 
     fn set_valid_dnd_actions(
         &self,
         id: DataTransferId,
         actions: &[DndAction],
-    ) -> Result<(), TransferError> {
-        let mut dnd = self.dnd.borrow_mut();
+    ) -> Result<(), UnknownTransfer> {
+        let mut data_transfer = self.data_transfer_state.borrow_mut();
 
-        let Some(state) = dnd.state_mut() else {
-            return Err(TransferError::UnknownTransfer(id));
+        let Some(state) = data_transfer.state_mut() else {
+            return Err(UnknownTransfer(id));
         };
 
         if state.transfer_id != id {
-            return Err(TransferError::UnknownTransfer(id));
+            return Err(UnknownTransfer(id));
         }
 
         state.accepted = !actions.is_empty();
 
         Ok(())
+    }
+
+    fn clipboard(&self) -> Result<Option<DataTransferId>, TransferError> {
+        self.read_clipboard(ClipboardSelectionType::Clipboard)
+    }
+
+    fn set_clipboard(&self, send_data: Box<dyn DataTransferSend>) -> Result<(), TransferError> {
+        self.write_clipboard(ClipboardSelectionType::Clipboard, send_data)
+    }
+
+    fn primary_selection_ext(&self) -> Option<&dyn PrimarySelectionExt> {
+        Some(self)
+    }
+}
+
+impl PrimarySelectionExt for ActiveEventLoop {
+    fn primary_selection(&self) -> Result<Option<DataTransferId>, TransferError> {
+        self.read_clipboard(ClipboardSelectionType::Primary)
+    }
+
+    fn set_primary_selection(
+        &self,
+        send_data: Box<dyn DataTransferSend>,
+    ) -> Result<(), TransferError> {
+        self.write_clipboard(ClipboardSelectionType::Primary, send_data)
     }
 }
 
