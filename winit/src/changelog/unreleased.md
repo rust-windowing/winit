@@ -59,6 +59,7 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- On Wayland, emit `WindowEvent::Occluded` when the compositor suspends or resumes the window (xdg-shell v6 `suspended` state).
 
 ### Changed
 

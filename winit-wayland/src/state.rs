@@ -403,10 +403,17 @@ impl WinitState {
         };
 
         // Populate the configure to the window.
-        self.window_compositor_updates[index].resized |= window
-            .lock()
-            .unwrap()
-            .configure_xdg_toplevel(configure, &self.shm, &self.subcompositor_state);
+        let (resized, was_suspended, suspended) = {
+            let mut window = window.lock().unwrap();
+            let was_suspended = window.is_suspended();
+            let resized =
+                window.configure_xdg_toplevel(configure, &self.shm, &self.subcompositor_state);
+            (resized, was_suspended, window.is_suspended())
+        };
+        self.window_compositor_updates[index].resized |= resized;
+        if suspended != was_suspended {
+            self.window_compositor_updates[index].occluded = Some(suspended);
+        }
 
         // NOTE: configure demands wl_surface::commit, however winit doesn't commit on behalf of
         // the users, since it can break a lot of things, thus it'll ask users to redraw instead.
@@ -642,11 +649,20 @@ pub struct WindowCompositorUpdate {
 
     /// Close the window.
     pub close_window: bool,
+
+    /// The window became suspended (`Some(true)`) or stopped being suspended (`Some(false)`).
+    pub occluded: Option<bool>,
 }
 
 impl WindowCompositorUpdate {
     fn new(window_id: WindowId) -> Self {
-        Self { window_id, resized: false, scale_changed: false, close_window: false }
+        Self {
+            window_id,
+            resized: false,
+            scale_changed: false,
+            close_window: false,
+            occluded: None,
+        }
     }
 }
 
