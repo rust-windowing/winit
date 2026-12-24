@@ -45,6 +45,7 @@ changelog entry.
 ### Fixed
 
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
+- On macOS, fix a dropped window staying on screen on Macs with a Touch Bar, where closing it made AppKit throw an `NSRangeException` in the next display cycle.
 - On Wayland, fix minimum and maximum size hints being off by the client-side decoration borders, and being lost when toggling `Window::set_resizable`.
 - On Wayland, fix sizes with resize increments not being the minimum surface size plus whole increments, including when an interactive resize ends, and a panic on a zero increment.
 - On Wayland, fix tokens from `Window::request_activation_token` not raising the window they are passed to, because they carried no input serial.
