@@ -50,6 +50,7 @@ changelog entry.
 - On Wayland, fix tokens from `Window::request_activation_token` not raising the window they are passed to, because they carried no input serial.
 - On Windows, fix the event loop's hidden window being destroyed by a `WM_CLOSE` from another program, after which `EventLoopProxy::wake_up` did nothing and calling `Window` methods such as `set_maximized` from another thread panicked.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
+- On X11, fix `Window::is_visible` returning `Some(false)` for a shown window until its first `VisibilityNotify`, which may never arrive.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 
 ## Unreleased

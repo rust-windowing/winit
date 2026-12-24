@@ -1180,7 +1180,8 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **X11:** Not implemented.
+    /// - **X11:** Whether the window was last asked to be shown or hidden. A minimized or covered
+    ///   window is still visible.
     /// - **Wayland / iOS / Android / Web:** Unsupported.
     fn is_visible(&self) -> Option<bool>;
 
