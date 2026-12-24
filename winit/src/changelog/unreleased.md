@@ -59,6 +59,8 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- Add `tick_count` to `WindowEvent::MouseWheel` and `DeviceEvent::MouseWheel`, reporting how many
+  wheel notches an event represents. Implemented on macOS, Windows, Wayland and X11.
 
 ### Changed
 
