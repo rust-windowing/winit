@@ -42,7 +42,7 @@
 //! ```no_run
 //! use winit::application::ApplicationHandler;
 //! use winit::event::WindowEvent;
-//! use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProvider};
+//! use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 //! use winit::window::{Window, WindowId, WindowAttributes};
 //!
 //! #[derive(Default)]
@@ -73,17 +73,14 @@
 //!             WindowEvent::RedrawRequested => {
 //!                 // Redraw the application.
 //!                 //
-//!                 // It's preferable for applications that do not render continuously to render in
-//!                 // this event rather than in AboutToWait, since rendering in here allows
-//!                 // the program to gracefully handle redraws requested by the OS.
+//!                 // Render here so the application handles redraws requested by the window system.
 //!
 //!                 // Draw.
 //!
 //!                 // Queue a RedrawRequested event.
 //!                 //
-//!                 // You only need to call this if you've determined that you need to redraw in
-//!                 // applications which do not always need to. Applications that redraw continuously
-//!                 // can render here instead.
+//!                 // For continuous rendering, request another redraw after drawing. For
+//!                 // on-demand rendering, request a redraw when the contents change instead.
 //!                 self.window.as_ref().unwrap().request_redraw();
 //!             },
 //!             _ => (),
@@ -108,7 +105,7 @@
 //!     event_loop.set_control_flow(ControlFlow::Wait);
 //!
 //!     // Launch and begin running the event loop.
-//!     event_loop.run_app(App::default())?;
+//!     event_loop.run_app(Box::new(App::default()))?;
 //!
 //!     Ok(())
 //! }
@@ -279,7 +276,8 @@
 //! [`raw_window_handle`]: ./window/struct.Window.html#method.raw_window_handle
 //! [`raw_display_handle`]: ./window/struct.Window.html#method.raw_display_handle
 //! [`EventLoopExtPumpEvents::pump_app_events()`]: crate::event_loop::pump_events::EventLoopExtPumpEvents::pump_app_events()
-//! [^1]: `EventLoopExtPumpEvents::pump_app_events()` is only available on Windows, macOS, Android, Redox, X11 and Wayland.
+//! [^1]: Built-in event pumping is supported on Windows, macOS, Android, Redox, X11 and Wayland.
+//!       For external providers, query [`event_loop::EventLoop::pump_events_ext`] first.
 
 #![deny(rust_2018_idioms)]
 #![deny(rustdoc::broken_intra_doc_links)]

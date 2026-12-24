@@ -92,9 +92,18 @@ pub enum WindowType {
     /// - **macOS:** A non-modal dialog is a child window of its parent (moving along with it),
     ///   positioned like on Windows. A modal dialog is presented as a sheet attached to its parent,
     ///   which AppKit positions itself, so it can't be moved and any position is ignored.
-    /// - **X11, Web, Android, iOS, Orbital:** An error is returned because it is not implemented.
+    /// - **iOS:** The dialog's view controller is presented as a form sheet on the parent's view
+    ///   controller (on top of any dialog already presented on it), inside the parent's `UIWindow`.
+    ///   UIKit places and sizes it: any position is ignored, and the surface size is only a
+    ///   preferred size (respected on iPad, not on iPhone). Swiping the sheet down sends
+    ///   [`WindowEvent::CloseRequested`] instead of closing it. When a dialog is closed, the
+    ///   dialogs presented on it are closed as well and receive [`WindowEvent::Destroyed`]; so do
+    ///   presented dialogs when hidden by hiding a dialog below them.
+    /// - **X11, Web, Android, Orbital:** An error is returned because it is not implemented.
     ///
     /// [owned windows]: https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#owned-windows
+    /// [`WindowEvent::CloseRequested`]: crate::event::WindowEvent::CloseRequested
+    /// [`WindowEvent::Destroyed`]: crate::event::WindowEvent::Destroyed
     Dialog,
 }
 
@@ -507,7 +516,9 @@ impl WindowAttributes {
     ///   and receive [`WindowEvent::Destroyed`]. They stay visible until the application drops
     ///   them, and so does the parent, which is only destroyed once all its children have been
     ///   dropped.
-    /// - **Android / iOS / Web:** Unsupported.
+    /// - **iOS:** Only supported for [`WindowType::Dialog`]. The parent's view controller (or, if
+    ///   the handle has none, the view controller owning its view) presents the dialog.
+    /// - **Android / Web:** Unsupported.
     ///
     /// [`WindowEvent::Destroyed`]: crate::event::WindowEvent::Destroyed
     #[inline]
@@ -584,7 +595,11 @@ impl WindowAttributes {
     ///   is visible. The dialog can't be minimized, since a minimized dialog has no taskbar button
     ///   to restore it from while the parent stays disabled.
     /// - **macOS:** Implemented by presenting the dialog as a sheet on its parent window.
-    /// - **X11, Web, Android, iOS, Orbital:** No effect, since [`WindowType::Dialog`] is not
+    /// - **iOS:** A modal dialog dims and blocks its parent (`isModalInPresentation`). A non-modal
+    ///   sheet leaves its parent undimmed and interactive on iOS 16+ (via
+    ///   `largestUndimmedDetentIdentifier`); on older versions, it blocks its parent like a modal
+    ///   one.
+    /// - **X11, Web, Android, Orbital:** No effect, since [`WindowType::Dialog`] is not
     ///   implemented.
     #[inline]
     pub fn with_modal(mut self, modal: bool) -> Self {

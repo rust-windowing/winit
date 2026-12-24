@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSPasteboardTypePNG, NSPasteboardTypeSound, NSPasteboardTypeString, NSPasteboardTypeTIFF,
     NSPasteboardWriting, NSPasteboardWritingOptions,
 };
-use objc2_foundation::{NSArray, NSData, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSObject, NSObjectProtocol, NSString, NSURL, ns_string};
 use winit_core::data_transfer::{
     DataTransfer, DataTransferId, DataTransferSend, SendData, TransferType, TypeHint, TypedData,
 };
@@ -41,6 +41,7 @@ impl PasteboardType {
                 (TypeHint::Html, NSPasteboardTypeHTML),
                 (TypeHint::Image { extension_hint: Some("png") }, NSPasteboardTypePNG),
                 (TypeHint::Image { extension_hint: Some("tiff") }, NSPasteboardTypeTIFF),
+                (TypeHint::Image { extension_hint: Some("svg") }, ns_string!("public.svg-image")),
                 (TypeHint::Audio { extension_hint: None }, NSPasteboardTypeSound),
             ]
         };
@@ -65,6 +66,7 @@ impl From<Retained<NSPasteboardType>> for PasteboardType {
                 (NSPasteboardTypeHTML, TypeHint::Html),
                 (NSPasteboardTypePNG, TypeHint::Image { extension_hint: Some("png") }),
                 (NSPasteboardTypeTIFF, TypeHint::Image { extension_hint: Some("tiff") }),
+                (ns_string!("public.svg-image"), TypeHint::Image { extension_hint: Some("svg") }),
                 (NSPasteboardTypeSound, TypeHint::Audio { extension_hint: None }),
             ]
         };

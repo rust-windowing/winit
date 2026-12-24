@@ -184,13 +184,13 @@ fn main() -> Result<(), impl std::error::Error> {
 
     let event_loop = EventLoop::new().unwrap();
     let context = Context::new(event_loop.owned_display_handle()).unwrap();
-    event_loop.run_app(Application {
+    event_loop.run_app(Box::new(Application {
         context,
         parent_window_id: None,
         windows: HashMap::new(),
         dialogs: Vec::default(),
         main_window: None,
-    })
+    }))
 }
 
 #[cfg(not(any(macos_platform, windows_platform, wayland_platform)))]

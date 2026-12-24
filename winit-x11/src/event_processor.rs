@@ -6,10 +6,12 @@ use std::slice;
 use std::sync::{Arc, Mutex};
 
 use dpi::{PhysicalPosition, PhysicalSize};
+use tracing::warn;
+use winit_common::timestamp_handler::TimeStampExtender;
 use winit_common::xkb::{self, Context, XkbState};
 use winit_core::application::ApplicationHandler;
 use winit_core::event::{
-    ButtonSource, DeviceEvent, DeviceId, ElementState, FingerId, Ime, MouseButton,
+    ButtonSource, DeviceEvent, DeviceId, ElementState, EventTime, FingerId, Ime, MouseButton,
     MouseScrollDelta, PointerKind, PointerSource, RawKeyEvent, ScrollSource, SurfaceSizeWriter,
     TouchPhase, WindowEvent,
 };
@@ -81,6 +83,7 @@ pub struct EventProcessor {
     pub xfiltered_modifiers: VecDeque<u8>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
+    pub timestamp_extender: Cell<TimeStampExtender>,
 }
 
 impl EventProcessor {
@@ -891,16 +894,9 @@ impl EventProcessor {
         let new_outer_position = if let (Some(position), false) = (position, moved) {
             position
         } else {
+            // The window may already be gone while ConfigureNotify is still queued.
+            let Ok(frame_extents) = window.frame_extents() else { return };
             let mut shared_state_lock = window.shared_state_lock();
-
-            // We need to convert client area position to window position.
-            let frame_extents =
-                shared_state_lock.frame_extents.as_ref().cloned().unwrap_or_else(|| {
-                    let frame_extents =
-                        self.target.xconn.get_frame_extents_heuristic(xwindow, self.target.root);
-                    shared_state_lock.frame_extents = Some(frame_extents.clone());
-                    frame_extents
-                });
             let outer =
                 frame_extents.inner_pos_to_outer(new_inner_position.0, new_inner_position.1);
             shared_state_lock.position = Some(outer);
@@ -1113,6 +1109,7 @@ impl EventProcessor {
         let window_id = mkwid(window);
 
         let keycode = xev.keycode as _;
+        let event_time = self.event_time(xev.time);
 
         // Update state to track key repeats and determine whether this key was a repeat.
         //
@@ -1172,8 +1169,12 @@ impl EventProcessor {
 
             if let Some(mut key_processor) = self.xkb_context.key_context() {
                 let event = key_processor.process_key_event(keycode, state, repeat);
-                let event =
-                    WindowEvent::KeyboardInput { device_id: None, event, is_synthetic: false };
+                let event = WindowEvent::KeyboardInput {
+                    device_id: None,
+                    event_time,
+                    event,
+                    is_synthetic: false,
+                };
                 app.window_event(&self.target, window_id, event);
             }
 
@@ -1189,11 +1190,17 @@ impl EventProcessor {
             self.target.ime.as_ref().and_then(|ime| ime.borrow().get_context(window as XWindow))
         {
             let written = self.target.xconn.lookup_utf8(ic, xev);
-            if !written.is_empty() {
-                let event = WindowEvent::Ime(Ime::Commit(written));
-                self.is_composing = false;
-                app.window_event(&self.target, window_id, event);
-            }
+            let event = match composing_key_action(written) {
+                ComposingKeyAction::Commit(text) => WindowEvent::Ime(Ime::Commit(text)),
+                ComposingKeyAction::Cancel => {
+                    self.target.xconn.reset_ic(ic);
+                    WindowEvent::Ime(Ime::Preedit(String::new(), None))
+                },
+                ComposingKeyAction::Ignore => return,
+            };
+
+            self.is_composing = false;
+            app.window_event(&self.target, window_id, event);
         }
     }
 
@@ -1252,10 +1259,12 @@ impl EventProcessor {
         }
 
         let position = PhysicalPosition::new(event.event_x, event.event_y);
+        let event_time = self.event_time(event.time);
 
         let event = match event.detail as u32 {
             xlib::Button1 => WindowEvent::PointerButton {
                 device_id,
+                event_time,
                 primary: true,
                 state,
                 position,
@@ -1264,6 +1273,7 @@ impl EventProcessor {
             },
             xlib::Button2 => WindowEvent::PointerButton {
                 device_id,
+                event_time,
                 primary: true,
                 state,
                 position,
@@ -1272,6 +1282,7 @@ impl EventProcessor {
             },
             xlib::Button3 => WindowEvent::PointerButton {
                 device_id,
+                event_time,
                 primary: true,
                 state,
                 position,
@@ -1286,6 +1297,7 @@ impl EventProcessor {
             4..=7 => match state {
                 ElementState::Pressed => WindowEvent::MouseWheel {
                     device_id,
+                    event_time,
                     source: ScrollSource::Wheel,
                     delta: match event.detail {
                         4 => MouseScrollDelta::LineDelta(0.0, 1.0),
@@ -1301,6 +1313,7 @@ impl EventProcessor {
 
             x @ 8..37 => WindowEvent::PointerButton {
                 device_id,
+                event_time,
                 primary: true,
                 state,
                 position,
@@ -1311,6 +1324,7 @@ impl EventProcessor {
             },
             x @ 37..=0xff => WindowEvent::PointerButton {
                 device_id,
+                event_time,
                 primary: true,
                 state,
                 position,
@@ -1341,6 +1355,7 @@ impl EventProcessor {
         let window = event.event as xproto::Window;
         let window_id = mkwid(window);
         let new_cursor_pos = (event.event_x, event.event_y);
+        let event_time = self.event_time(event.time);
 
         let cursor_moved = self.with_window(window, |window| {
             let mut shared_state_lock = window.shared_state_lock();
@@ -1352,9 +1367,11 @@ impl EventProcessor {
 
             let event = WindowEvent::PointerMoved {
                 device_id,
+                event_time,
                 primary: true,
                 position,
                 source: PointerSource::Mouse,
+                history: Vec::new(),
             };
             app.window_event(&self.target, window_id, event);
         } else if cursor_moved.is_none() {
@@ -1397,6 +1414,7 @@ impl EventProcessor {
                     device_id,
                     delta,
                     phase: TouchPhase::Moved,
+                    event_time,
                     source: ScrollSource::Unknown,
                 };
                 events.push(event);
@@ -1438,9 +1456,11 @@ impl EventProcessor {
         if self.window_exists(window) {
             let device_id = Some(device_id);
             let position = PhysicalPosition::new(event.event_x, event.event_y);
+            let event_time = self.event_time(event.time);
 
             let event = WindowEvent::PointerEntered {
                 device_id,
+                event_time,
                 primary: true,
                 position,
                 kind: PointerKind::Mouse,
@@ -1459,8 +1479,10 @@ impl EventProcessor {
         // been destroyed, which the user presumably doesn't want to deal with.
         if self.window_exists(window) {
             let window_id = mkwid(window);
+            let event_time = self.event_time(event.time);
             let event = WindowEvent::PointerLeft {
                 device_id: Some(mkdid(event.deviceid as xinput::DeviceId)),
+                event_time,
                 primary: true,
                 position: Some(PhysicalPosition::new(event.event_x, event.event_y)),
                 kind: PointerKind::Mouse,
@@ -1496,10 +1518,13 @@ impl EventProcessor {
 
         app.window_event(&self.target, window_id, WindowEvent::Focused(true));
 
+        let event_time = self.event_time(xev.time);
+
         // Issue key press events for all pressed keys
         Self::handle_pressed_keys(
             &self.target,
             window_id,
+            event_time,
             ElementState::Pressed,
             &mut self.xkb_context,
             app,
@@ -1517,9 +1542,11 @@ impl EventProcessor {
 
         let event = WindowEvent::PointerMoved {
             device_id,
+            event_time,
             primary: true,
             position,
             source: PointerSource::Mouse,
+            history: Vec::new(),
         };
         app.window_event(&self.target, window_id, event);
     }
@@ -1550,10 +1577,13 @@ impl EventProcessor {
                 self.send_modifiers(window_id, mods.into(), true, app);
             }
 
+            let event_time = self.event_time(xev.time);
+
             // Issue key release events for all pressed keys
             Self::handle_pressed_keys(
                 &self.target,
                 window_id,
+                event_time,
                 ElementState::Released,
                 &mut self.xkb_context,
                 app,
@@ -1580,6 +1610,7 @@ impl EventProcessor {
             let window_id = mkwid(window);
             let id = xev.detail as u32;
             let position = PhysicalPosition::new(xev.event_x, xev.event_y);
+            let event_time = self.event_time(xev.time);
 
             // Mouse cursor position changes when touch events are received.
             // Only the first concurrently active touch ID moves the mouse cursor.
@@ -1588,9 +1619,11 @@ impl EventProcessor {
             if is_first_touch {
                 let event = WindowEvent::PointerMoved {
                     device_id: None,
+                    event_time,
                     primary: true,
                     position: position.cast(),
                     source: PointerSource::Mouse,
+                    history: Vec::new(),
                 };
                 app.window_event(&self.target, window_id, event);
             }
@@ -1602,6 +1635,7 @@ impl EventProcessor {
                 xinput2::XI_TouchBegin => {
                     let event = WindowEvent::PointerEntered {
                         device_id,
+                        event_time,
                         primary: is_first_touch,
                         position,
                         kind: PointerKind::Touch(finger_id),
@@ -1609,6 +1643,7 @@ impl EventProcessor {
                     app.window_event(&self.target, window_id, event);
                     let event = WindowEvent::PointerButton {
                         device_id,
+                        event_time,
                         primary: is_first_touch,
                         state: ElementState::Pressed,
                         position,
@@ -1620,15 +1655,18 @@ impl EventProcessor {
                 xinput2::XI_TouchUpdate => {
                     let event = WindowEvent::PointerMoved {
                         device_id,
+                        event_time,
                         primary: is_first_touch,
                         position,
                         source: PointerSource::Touch { finger_id, force: None },
+                        history: Vec::new(),
                     };
                     app.window_event(&self.target, window_id, event);
                 },
                 xinput2::XI_TouchEnd => {
                     let event = WindowEvent::PointerButton {
                         device_id,
+                        event_time,
                         primary: is_first_touch,
                         state: ElementState::Released,
                         position,
@@ -1638,6 +1676,7 @@ impl EventProcessor {
                     app.window_event(&self.target, window_id, event);
                     let event = WindowEvent::PointerLeft {
                         device_id,
+                        event_time,
                         primary: is_first_touch,
                         position: Some(position),
                         kind: PointerKind::Touch(finger_id),
@@ -1980,6 +2019,7 @@ impl EventProcessor {
     fn handle_pressed_keys(
         target: &ActiveEventLoop,
         window_id: winit_core::window::WindowId,
+        event_time: Option<EventTime>,
         state: ElementState,
         xkb_context: &mut Context,
         app: &mut dyn ApplicationHandler,
@@ -2004,7 +2044,12 @@ impl EventProcessor {
 
         for keycode in target.xconn.query_keymap().into_iter().filter(|k| *k >= KEYCODE_OFFSET) {
             let event = key_processor.process_key_event(keycode as u32, state, false);
-            let event = WindowEvent::KeyboardInput { device_id: None, event, is_synthetic: true };
+            let event = WindowEvent::KeyboardInput {
+                device_id: None,
+                event_time,
+                event,
+                is_synthetic: true,
+            };
             app.window_event(target, window_id, event);
         }
     }
@@ -2046,6 +2091,15 @@ impl EventProcessor {
     fn window_exists(&self, window_id: xproto::Window) -> bool {
         self.with_window(window_id, |_| ()).is_some()
     }
+
+    fn event_time(&self, time: xlib::Time) -> Option<EventTime> {
+        // X server timestamps are 32-bit (CARD32) and wrap around after ~49.7 days, even though
+        // Xlib stores them in a `c_ulong`.
+        let mut timestamp_extender = self.timestamp_extender.get();
+        let event_time = timestamp_extender.extend_timestamp_millisecond(time as xproto::Timestamp);
+        self.timestamp_extender.set(timestamp_extender);
+        Some(EventTime(event_time))
+    }
 }
 
 fn is_first_touch(first: &mut Option<u32>, num: &mut u32, id: u32, phase: i32) -> bool {
@@ -2066,4 +2120,48 @@ fn is_first_touch(first: &mut Option<u32>, num: &mut u32, id: u32, phase: i32) -
     }
 
     *first == Some(id)
+}
+
+/// What to do with a key press that reaches us during a composition.
+#[derive(Debug, PartialEq, Eq)]
+enum ComposingKeyAction {
+    /// Commit the text the input method sent.
+    Commit(String),
+    /// Cancel the composition.
+    Cancel,
+    /// The key press has no text to commit.
+    Ignore,
+}
+
+/// Decide what to do with the `text` that `Xutf8LookupString` returned for a key press during a
+/// composition.
+///
+/// The text is a commit of the input method, unless the input method returned the key press
+/// unhandled. Keys such as Escape or Backspace then give a control character, which is not text.
+/// On a returned Escape, the input method leaves it to the client to cancel the composition.
+fn composing_key_action(text: String) -> ComposingKeyAction {
+    match text.chars().next() {
+        None => ComposingKeyAction::Ignore,
+        Some('\u{1b}') => ComposingKeyAction::Cancel,
+        Some(first) if first.is_control() => ComposingKeyAction::Ignore,
+        Some(_) => ComposingKeyAction::Commit(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_character_is_not_committed() {
+        let action = |text: &str| composing_key_action(text.to_owned());
+        let commit = |text: &str| ComposingKeyAction::Commit(text.to_owned());
+
+        assert_eq!(action(""), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{8}"), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{7f}"), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{1b}"), ComposingKeyAction::Cancel);
+        assert_eq!(action("a"), commit("a"));
+        assert_eq!(action("日本\n語"), commit("日本\n語"));
+    }
 }

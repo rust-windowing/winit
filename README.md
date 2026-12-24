@@ -8,7 +8,7 @@
 
 ```toml
 [dependencies]
-winit = "0.31.0-beta.4"
+winit = "0.31.0-beta.5"
 ```
 
 ## [Documentation](https://docs.rs/winit)
