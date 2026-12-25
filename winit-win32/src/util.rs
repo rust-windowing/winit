@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io, mem};
 
-use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, NTSTATUS, POINT, RECT};
+use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, NTSTATUS, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, HMONITOR};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -20,8 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetClientRect, GetClipCursor, GetCursorPos, GetSystemMetrics, GetWindowPlacement,
     GetWindowRect, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
     IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, IsIconic,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE,
-    ShowCursor, WINDOW_LONG_PTR_INDEX, WINDOWPLACEMENT,
+    POINTER_INPUT_TYPE, PT_MOUSE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_MAXIMIZE, ShowCursor, WINDOW_LONG_PTR_INDEX, WINDOWPLACEMENT,
 };
 use windows_sys::core::{BOOL, HRESULT, PCWSTR};
 use winit_core::cursor::CursorIcon;
@@ -232,6 +232,8 @@ pub type AdjustWindowRectExForDpi = unsafe extern "system" fn(
     dpi: u32,
 ) -> BOOL;
 
+type GetPointerType =
+    unsafe extern "system" fn(pointer_id: u32, pointer_type: *mut POINTER_INPUT_TYPE) -> BOOL;
 pub type GetPointerFrameInfoHistory = unsafe extern "system" fn(
     pointer_id: u32,
     entries_count: *mut u32,
@@ -294,6 +296,8 @@ pub(crate) static SET_PROCESS_DPI_AWARENESS: LazyLock<Option<SetProcessDpiAwaren
     LazyLock::new(|| get_function!("shcore.dll", SetProcessDpiAwareness));
 pub(crate) static SET_PROCESS_DPI_AWARE: LazyLock<Option<SetProcessDPIAware>> =
     LazyLock::new(|| get_function!("user32.dll", SetProcessDPIAware));
+static GET_POINTER_TYPE: LazyLock<Option<GetPointerType>> =
+    LazyLock::new(|| get_function!("user32.dll", GetPointerType));
 pub(crate) static GET_POINTER_FRAME_INFO_HISTORY: LazyLock<Option<GetPointerFrameInfoHistory>> =
     LazyLock::new(|| get_function!("user32.dll", GetPointerFrameInfoHistory));
 pub(crate) static SKIP_POINTER_FRAME_MESSAGES: LazyLock<Option<SkipPointerFrameMessages>> =
@@ -307,6 +311,13 @@ pub(crate) static GET_POINTER_PEN_INFO: LazyLock<Option<GetPointerPenInfo>> =
 
 pub(crate) fn wrap_device_id(id: u32) -> DeviceId {
     DeviceId::from_raw(id as i64)
+}
+
+pub(crate) fn is_mouse_pointer(wparam: WPARAM) -> bool {
+    let Some(get_pointer_type) = *GET_POINTER_TYPE else { return false };
+    let pointer_id = loword(wparam as u32) as u32;
+    let mut pointer_type = 0;
+    unsafe { get_pointer_type(pointer_id, &mut pointer_type) != 0 && pointer_type == PT_MOUSE }
 }
 
 #[inline(always)]
