@@ -208,14 +208,12 @@ impl CoreWindow for Dialog {
         self.common.is_resizable()
     }
 
-    fn set_enabled_buttons(&self, _buttons: WindowButtons) {
-        // TODO(kchibisov) v5 of the xdg_shell allows that.
+    fn set_enabled_buttons(&self, buttons: WindowButtons) {
+        self.common.set_enabled_buttons(buttons);
     }
 
     fn enabled_buttons(&self) -> WindowButtons {
-        // TODO(kchibisov) v5 of the xdg_shell allows that.
-        // Minimize does not make any sense
-        WindowButtons::CLOSE | WindowButtons::MAXIMIZE
+        self.common.enabled_buttons()
     }
 
     fn set_minimized(&self, _minimized: bool) {

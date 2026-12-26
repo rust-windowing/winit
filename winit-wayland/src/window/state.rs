@@ -39,6 +39,7 @@ use crate::types::cursor::SelectedCursor;
 use crate::types::xdg_toplevel_icon_manager::ToplevelIcon;
 use crate::{ActiveEventLoop, logical_to_physical_rounded, output};
 
+mod buttons;
 mod configure;
 mod cursor;
 mod frame;
@@ -141,6 +142,8 @@ pub struct WindowState {
 
     /// A shared pool where to allocate images (used for window icons and custom cursors)
     image_pool: Arc<Mutex<SlotPool>>,
+
+    buttons: buttons::FrameButtons,
 
     /// Whether the frame is resizable.
     resizable: bool,
@@ -289,6 +292,7 @@ impl WindowState {
             last_input: None,
             queue_handle: queue_handle.clone(),
             resizable: true,
+            buttons: buttons::FrameButtons::default(),
             scale_factor,
             shm: winit_state.shm.wl_shm().clone(),
             image_pool: winit_state.image_pool.clone(),

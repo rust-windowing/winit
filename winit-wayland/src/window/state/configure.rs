@@ -75,6 +75,9 @@ impl WindowState {
             self.stateless_size = self.size;
         }
 
+        let previous_caps = self.frame.as_ref().map(|_| self.buttons.frame_capabilities());
+        self.buttons.advertised = configure.capabilities;
+
         if let Some(subcompositor) = subcompositor.as_ref().filter(|_| {
             configure.decoration_mode == DecorationMode::Client
                 && self.frame.is_none()
@@ -106,6 +109,8 @@ impl WindowState {
             // Drop the frame for server side decorations to save resources.
             self.frame = None;
         }
+
+        self.update_frame_buttons(previous_caps);
 
         let stateless = Self::is_stateless(configure);
 

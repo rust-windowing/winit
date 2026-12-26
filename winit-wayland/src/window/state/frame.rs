@@ -68,7 +68,13 @@ impl WindowState {
     ) -> Option<bool> {
         let xdg_toplevel = self.window.xdg_toplevel()?;
 
-        match self.frame.as_mut()?.on_click(timestamp, click, pressed)? {
+        let action = self.frame.as_mut()?.on_click(timestamp, click, pressed)?;
+        // Close has no wm_capabilities bit. Also ignore stale button hits if the
+        // application changed the enabled buttons while the pointer was over one.
+        if !self.buttons.allows(&action) {
+            return None;
+        }
+        match action {
             FrameAction::Minimize => xdg_toplevel.set_minimized(),
             FrameAction::Maximize => xdg_toplevel.set_maximized(),
             FrameAction::UnMaximize => xdg_toplevel.unset_maximized(),
