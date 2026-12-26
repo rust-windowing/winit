@@ -1841,12 +1841,27 @@ unsafe fn public_window_callback_inner(
             result = ProcResult::DefWindowProc(wparam);
         },
 
-        WM_MOUSEMOVE => {
+        WM_MOUSEMOVE | WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
+            if msg == WM_MOUSEMOVE || util::is_mouse_pointer(wparam) =>
+        {
             use winit_core::event::WindowEvent::{PointerEntered, PointerLeft, PointerMoved};
             use winit_core::event::{PointerKind, PointerSource};
 
-            let x = util::get_x_lparam(lparam as u32) as i32;
-            let y = util::get_y_lparam(lparam as u32) as i32;
+            let mut point = POINT {
+                x: util::get_x_lparam(lparam as u32) as i32,
+                y: util::get_y_lparam(lparam as u32) as i32,
+            };
+            if msg == WM_MOUSEMOVE {
+                result = ProcResult::Value(0);
+            } else {
+                // Let Windows generate the mouse button messages. Report the position now
+                // because the corresponding WM_MOUSEMOVE can arrive after the button press.
+                result = ProcResult::DefWindowProc(wparam);
+                if unsafe { ScreenToClient(window, &mut point) } == 0 {
+                    return;
+                }
+            }
+            let POINT { x, y } = point;
             let position = PhysicalPosition::new(x as f64, y as f64);
             let event_time = userdata.message_time();
 
@@ -1918,8 +1933,6 @@ unsafe fn public_window_callback_inner(
                     history: Vec::new(),
                 });
             }
-
-            result = ProcResult::Value(0);
         },
 
         WM_MOUSELEAVE => {
