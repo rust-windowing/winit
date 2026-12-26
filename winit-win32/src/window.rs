@@ -1096,9 +1096,20 @@ impl CoreWindow for Window {
                 None => {
                     let mut window_state_lock = window_state.lock().unwrap();
                     if let Some(SavedWindow { placement }) = window_state_lock.saved_window.take() {
+                        let refresh_icon = window_state_lock.window_icon.is_some()
+                            && window_state_lock
+                                .window_flags
+                                .contains(WindowFlags::MARKER_DECORATIONS);
                         drop(window_state_lock);
                         unsafe {
                             SetWindowPlacement(window.hwnd(), &placement);
+                            if refresh_icon {
+                                let small = IconType::Small as usize;
+                                let icon = SendMessageW(window.hwnd(), WM_SETICON, small, 0);
+                                if icon != 0 {
+                                    SendMessageW(window.hwnd(), WM_SETICON, small, icon);
+                                }
+                            }
                             InvalidateRgn(window.hwnd(), ptr::null_mut(), false.into());
                         }
                     }
