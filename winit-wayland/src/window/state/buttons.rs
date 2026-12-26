@@ -1,5 +1,6 @@
 use core::num::NonZeroU32;
 
+use dpi::LogicalSize;
 use sctk::reexports::csd_frame::{DecorationsFrame, FrameAction, WindowManagerCapabilities};
 use winit_core::window::WindowButtons;
 
@@ -82,19 +83,37 @@ impl WindowState {
         frame.update_wm_capabilities(caps);
         // A new frame is resized by configure_xdg_toplevel. A runtime button change need not
         // change the window geometry, but its new buttons must be positioned for hit testing.
-        if previous.is_some() && !frame.is_hidden() {
-            frame.resize(
-                NonZeroU32::new(self.size.width).unwrap(),
-                NonZeroU32::new(self.size.height).unwrap(),
-            );
+        // Do not invent a size if the window has no usable dimensions yet. The ordinary
+        // configure/resize path will lay out the frame once a valid size is available.
+        if previous.is_some()
+            && !frame.is_hidden()
+            && let Some((width, height)) = nonzero_frame_size(self.size)
+        {
+            frame.resize(width, height);
         }
         true
     }
 }
 
+fn nonzero_frame_size(size: LogicalSize<u32>) -> Option<(NonZeroU32, NonZeroU32)> {
+    NonZeroU32::new(size.width).zip(NonZeroU32::new(size.height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_relayout_requires_nonzero_dimensions() {
+        for size in [(0, 0), (0, 1), (1, 0), (0, u32::MAX), (u32::MAX, 0)] {
+            assert!(nonzero_frame_size(size.into()).is_none());
+        }
+
+        for (width, height) in [(1, 1), (320, 240), (u32::MAX, u32::MAX)] {
+            let (w, h) = nonzero_frame_size((width, height).into()).unwrap();
+            assert_eq!((w.get(), h.get()), (width, height));
+        }
+    }
 
     #[test]
     fn close_only_filters_frame_controls_not_unrelated_capabilities() {
