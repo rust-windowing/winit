@@ -419,10 +419,15 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - Only available on **macOS** and **Windows**.
+    /// - Only available on **macOS**, **Web**, and **Windows**.
     /// - **macOS:** A secondary click or Control-click requests a menu on button press. Keyboard
     ///   and accessibility requests require macOS 15 or later and have no timestamp.
+    /// - **Web:** Sent when the canvas receives a [`contextmenu`] event, even if the browser's
+    ///   default menu is disabled. The order relative to pointer events depends on the browser.
+    ///   Firefox bypasses this event for Shift+right-click.
     /// - **Windows:** A right-click requests a menu on button release.
+    ///
+    /// [`contextmenu`]: https://developer.mozilla.org/en-US/docs/Web/API/Element/contextmenu_event
     ContextMenuRequested {
         device_id: Option<DeviceId>,
         event_time: Option<EventTime>,
@@ -432,6 +437,11 @@ pub enum WindowEvent {
         ///
         /// For keyboard or accessibility requests this is [`None`]. Display the menu at the
         /// current selection or focused item in that case.
+        ///
+        /// ## Platform-specific
+        ///
+        /// - **Web:** Some browsers report keyboard requests as pointer input and supply a
+        ///   position. The same CSS limitations apply as for [`WindowEvent::PointerMoved`].
         position: Option<PhysicalPosition<f64>>,
     },
 

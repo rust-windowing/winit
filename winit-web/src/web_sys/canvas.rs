@@ -8,8 +8,8 @@ use smol_str::SmolStr;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{
-    CssStyleDeclaration, Document, Event, FocusEvent, HtmlCanvasElement, KeyboardEvent, Navigator,
-    PointerEvent, WheelEvent,
+    CssStyleDeclaration, Document, Event, FocusEvent, HtmlCanvasElement, KeyboardEvent, MouseEvent,
+    Navigator, PointerEvent, WheelEvent,
 };
 use winit_core::error::CreateWindowError;
 use winit_core::event::{
@@ -30,6 +30,7 @@ use super::media_query_handle::MediaQueryListHandle;
 use super::pointer::PointerHandler;
 use super::{ResizeScaleHandle, event, fullscreen};
 use crate::WindowAttributesWeb;
+use crate::event::mkdid;
 
 #[allow(dead_code)]
 pub struct Canvas {
@@ -56,7 +57,7 @@ struct Handlers {
     on_resize_scale: Option<ResizeScaleHandle>,
     on_intersect: Option<IntersectionObserverHandle>,
     on_touch_end: Option<EventListenerHandle<dyn FnMut(Event)>>,
-    on_context_menu: Option<EventListenerHandle<dyn FnMut(PointerEvent)>>,
+    on_context_menu: Option<EventListenerHandle<dyn FnMut(MouseEvent)>>,
 }
 
 pub struct Common {
@@ -301,11 +302,13 @@ impl Canvas {
         let prevent_default = Rc::clone(&self.prevent_default);
         self.handlers.borrow_mut().on_keyboard_release =
             Some(self.common.add_event("keyup", move |event: KeyboardEvent| {
-                if prevent_default.get() {
-                    event.prevent_default();
-                }
                 let key = event::key(&event);
                 let modifiers = event::keyboard_modifiers(&event);
+                if prevent_default.get()
+                    && !event::is_context_menu_key(&key, modifiers, ElementState::Released)
+                {
+                    event.prevent_default();
+                }
                 handler(
                     event::key_code(&event),
                     key,
@@ -334,11 +337,13 @@ impl Canvas {
         let prevent_default = Rc::clone(&self.prevent_default);
         self.handlers.borrow_mut().on_keyboard_press =
             Some(self.common.add_event("keydown", move |event: KeyboardEvent| {
-                if prevent_default.get() {
-                    event.prevent_default();
-                }
                 let key = event::key(&event);
                 let modifiers = event::keyboard_modifiers(&event);
+                if prevent_default.get()
+                    && !event::is_context_menu_key(&key, modifiers, ElementState::Pressed)
+                {
+                    event.prevent_default();
+                }
                 handler(
                     event::key_code(&event),
                     key,
@@ -506,13 +511,32 @@ impl Canvas {
         self.handlers.borrow_mut().animation_frame_handler.on_animation_frame(f)
     }
 
-    pub(crate) fn on_context_menu(&self) {
+    pub(crate) fn on_context_menu<F>(&self, mut handler: F)
+    where
+        F: 'static + FnMut(Option<DeviceId>, Option<PhysicalPosition<f64>>, Option<EventTime>),
+    {
+        let window = self.common.window.clone();
         let prevent_default = Rc::clone(&self.prevent_default);
         self.handlers.borrow_mut().on_context_menu =
-            Some(self.common.add_event("contextmenu", move |event: PointerEvent| {
+            Some(self.common.add_event("contextmenu", move |event: MouseEvent| {
                 if prevent_default.get() {
                     event.prevent_default();
                 }
+
+                // Some browsers still dispatch a MouseEvent without a pointer ID.
+                let pointer_id = event.dyn_ref::<PointerEvent>().map(PointerEvent::pointer_id);
+                // Non-pointer requests use pointerId -1 per the Pointer Events spec:
+                // https://www.w3.org/TR/pointerevents3/#event-attributes
+                // Chromium can instead report a mouse with button -1 for a keyboard request.
+                let (device_id, position) =
+                    if pointer_id == Some(-1) || event::raw_button(&event).is_none() {
+                        (None, None)
+                    } else {
+                        let position = event::pointer_position(&event)
+                            .to_physical(super::scale_factor(&window));
+                        (pointer_id.and_then(mkdid), Some(position))
+                    };
+                handler(device_id, position, event::event_time(&event));
             }));
     }
 

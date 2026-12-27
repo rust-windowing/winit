@@ -9,8 +9,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Event, KeyboardEvent, MouseEvent, Navigator, PointerEvent, WheelEvent};
 use winit_core::event::{
-    ButtonSource, EventTime, FingerId, Force, MouseButton, MouseScrollDelta, PointerKind,
-    PointerSource, TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind,
+    ButtonSource, ElementState, EventTime, FingerId, Force, MouseButton, MouseScrollDelta,
+    PointerKind, PointerSource, TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind,
     TabletToolTilt,
 };
 use winit_core::keyboard::{
@@ -265,6 +265,16 @@ pub fn key(event: &KeyboardEvent) -> Key {
         Ok(NamedKey::Dead) => Key::Dead(None),
         Ok(named) => Key::Named(named),
         Err(_) => Key::Character(SmolStr::new(key)),
+    }
+}
+
+// Let the browser dispatch contextmenu so the canvas listener can cancel the menu itself.
+// Chromium handles Shift+F10 on keydown, but the Menu key's phase depends on the platform.
+pub fn is_context_menu_key(key: &Key, modifiers: ModifiersState, state: ElementState) -> bool {
+    match key {
+        Key::Named(NamedKey::ContextMenu) => true,
+        Key::Named(NamedKey::F10) => state.is_pressed() && modifiers == ModifiersState::SHIFT,
+        _ => false,
     }
 }
 
