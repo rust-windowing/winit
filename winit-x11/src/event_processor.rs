@@ -1169,6 +1169,7 @@ impl EventProcessor {
 
             if let Some(mut key_processor) = self.xkb_context.key_context() {
                 let event = key_processor.process_key_event(keycode, state, repeat);
+                let context_menu = xkb::is_context_menu_key(&event, self.modifiers.get());
                 let event = WindowEvent::KeyboardInput {
                     device_id: None,
                     event_time,
@@ -1176,6 +1177,14 @@ impl EventProcessor {
                     is_synthetic: false,
                 };
                 app.window_event(&self.target, window_id, event);
+                if context_menu {
+                    let event = WindowEvent::ContextMenuRequested {
+                        device_id: None,
+                        event_time,
+                        position: None,
+                    };
+                    app.window_event(&self.target, window_id, event);
+                }
             }
 
             // Restore the client's modifiers state after replay.
@@ -1261,7 +1270,8 @@ impl EventProcessor {
         let position = PhysicalPosition::new(event.event_x, event.event_y);
         let event_time = self.event_time(event.time);
 
-        let event = match event.detail as u32 {
+        let button = event.detail as u32;
+        let event = match button {
             xlib::Button1 => WindowEvent::PointerButton {
                 device_id,
                 event_time,
@@ -1336,6 +1346,14 @@ impl EventProcessor {
         };
 
         app.window_event(&self.target, window_id, event);
+        if state.is_pressed() && button == xlib::Button3 {
+            let event = WindowEvent::ContextMenuRequested {
+                device_id,
+                event_time,
+                position: Some(position),
+            };
+            app.window_event(&self.target, window_id, event);
+        }
     }
 
     fn xinput2_mouse_motion(&self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {

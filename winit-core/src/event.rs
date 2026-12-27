@@ -419,9 +419,11 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - Only available on **macOS**, **Web**, and **Windows**.
+    /// - Only available on **macOS**, **Wayland**, **Web**, **Windows**, and **X11**.
     /// - **macOS:** A secondary click or Control-click requests a menu on button press. Keyboard
     ///   and accessibility requests require macOS 15 or later and have no timestamp.
+    /// - **Wayland / X11:** Pressing the right mouse button, the Menu key, or Shift+F10 requests a
+    ///   menu. Key repeats do not trigger additional requests.
     /// - **Web:** Sent when the canvas receives a [`contextmenu`] event, even if the browser's
     ///   default menu is disabled. The order relative to pointer events depends on the browser.
     ///   Firefox bypasses this event for Shift+right-click.

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use smol_str::SmolStr;
 use winit_core::event::{ElementState, KeyEvent};
-use winit_core::keyboard::{Key, KeyLocation};
+use winit_core::keyboard::{Key, KeyLocation, ModifiersState, NamedKey};
 use xkbcommon_dl::{
     self as xkb, XkbCommon, XkbCommonCompose, xkb_compose_status, xkb_context, xkb_context_flags,
     xkbcommon_compose_handle, xkbcommon_handle,
@@ -38,6 +38,19 @@ static XKBXH: LazyLock<&'static xkb::x11::XkbCommonX11> = LazyLock::new(xkbcommo
 #[inline(always)]
 pub fn reset_dead_keys() {
     RESET_DEAD_KEYS.store(true, Ordering::SeqCst);
+}
+
+/// Whether a key press requests a context menu on Wayland or X11.
+pub fn is_context_menu_key(event: &KeyEvent, modifiers: ModifiersState) -> bool {
+    if !event.state.is_pressed() || event.repeat {
+        return false;
+    }
+
+    match event.logical_key {
+        Key::Named(NamedKey::ContextMenu) => true,
+        Key::Named(NamedKey::F10) => modifiers == ModifiersState::SHIFT,
+        _ => false,
+    }
 }
 
 #[derive(Debug)]
