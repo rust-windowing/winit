@@ -413,6 +413,25 @@ pub enum WindowEvent {
         is_macos_activation_click: bool,
     },
 
+    /// The user requested a context menu.
+    ///
+    /// This event is sent in addition to the corresponding pointer or keyboard events.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - Only available on **Windows**.
+    ContextMenuRequested {
+        device_id: Option<DeviceId>,
+        event_time: Option<EventTime>,
+
+        /// The position of the request in physical pixels relative to the top-left corner of
+        /// the window's surface.
+        ///
+        /// For keyboard requests this is [`None`]. Display the menu at the current selection
+        /// or focused item in that case.
+        position: Option<PhysicalPosition<f64>>,
+    },
+
     /// Multi-finger hold gesture on the touchpad or touchscreen without movement.
     ///
     /// The `phase` field indicates the lifecycle of the hold gesture:
@@ -606,6 +625,7 @@ impl WindowEvent {
             | WindowEvent::PointerLeft { event_time, .. }
             | WindowEvent::MouseWheel { event_time, .. }
             | WindowEvent::PointerButton { event_time, .. }
+            | WindowEvent::ContextMenuRequested { event_time, .. }
             | WindowEvent::HoldGesture { event_time, .. }
             | WindowEvent::PinchGesture { event_time, .. }
             | WindowEvent::PanGesture { event_time, .. }
@@ -1905,6 +1925,11 @@ mod tests {
                     force: Some(event::Force::Normalized(0.0)),
                 },
                 is_macos_activation_click: false,
+            });
+            with_window_event(ContextMenuRequested {
+                device_id: None,
+                event_time: None,
+                position: None,
             });
             with_window_event(PinchGesture {
                 device_id: None,

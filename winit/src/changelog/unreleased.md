@@ -59,6 +59,7 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- Add `WindowEvent::ContextMenuRequested`, implemented on Windows.
 
 ### Changed
 
