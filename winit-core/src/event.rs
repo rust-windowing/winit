@@ -415,11 +415,14 @@ pub enum WindowEvent {
 
     /// The user requested a context menu.
     ///
-    /// This event is sent in addition to the corresponding pointer or keyboard events.
+    /// This event is sent in addition to any corresponding pointer or keyboard events.
     ///
     /// ## Platform-specific
     ///
-    /// - Only available on **Windows**.
+    /// - Only available on **macOS** and **Windows**.
+    /// - **macOS:** A secondary click or Control-click requests a menu on button press. Keyboard
+    ///   and accessibility requests require macOS 15 or later and have no timestamp.
+    /// - **Windows:** A right-click requests a menu on button release.
     ContextMenuRequested {
         device_id: Option<DeviceId>,
         event_time: Option<EventTime>,
@@ -427,8 +430,8 @@ pub enum WindowEvent {
         /// The position of the request in physical pixels relative to the top-left corner of
         /// the window's surface.
         ///
-        /// For keyboard requests this is [`None`]. Display the menu at the current selection
-        /// or focused item in that case.
+        /// For keyboard or accessibility requests this is [`None`]. Display the menu at the
+        /// current selection or focused item in that case.
         position: Option<PhysicalPosition<f64>>,
     },
 
