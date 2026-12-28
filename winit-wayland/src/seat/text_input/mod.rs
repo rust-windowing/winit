@@ -134,6 +134,9 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 if let Some(window) = windows.get(&window_id)
                     && window.lock().unwrap().text_input_state().is_none()
                 {
+                    text_input_data.pending_preedit = None;
+                    text_input_data.pending_commit = None;
+                    text_input_data.pending_delete = None;
                     return;
                 };
 
