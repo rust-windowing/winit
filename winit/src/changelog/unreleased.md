@@ -75,3 +75,8 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+
+### Fixed
+
+- On Wayland, fix named cursors inheriting the size of the previous custom cursor, which could make
+  them point away from the actual pointer position.
