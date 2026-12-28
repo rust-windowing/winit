@@ -923,7 +923,15 @@ impl Window {
         let window = self.window;
         let state = self.window_state.clone();
         self.thread_executor.execute_in_thread(move || unsafe {
-            state.lock().unwrap().ime_allowed = allowed;
+            {
+                let mut state = state.lock().unwrap();
+                state.ime_allowed = allowed;
+                state.ime_end_expected = true;
+                if !allowed {
+                    // Like any composition that disabling the IME interrupts.
+                    state.ime_cut = None;
+                }
+            }
             ImeContext::set_ime_allowed(window, allowed);
         })
     }

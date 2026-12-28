@@ -32,7 +32,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_PROCESSKEY,
+    VK_SHIFT,
 };
 use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_FLAG_DOWN, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -44,11 +45,11 @@ use windows_sys::Win32::UI::Input::Touch::{
 use windows_sys::Win32::UI::Input::{RAWINPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+    GetMenu, GetQueueStatus, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
     MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
-    PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
+    PT_TOUCH, QS_ALLINPUT, QS_KEY, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
     SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
     WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
     WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
@@ -679,6 +680,24 @@ unsafe fn set_high_resolution_timer(timer: RawHandle, timeout: Duration) -> Resu
     }
 }
 
+fn send_ime_commit(window: HWND, userdata: &WindowData, text: String) {
+    let send = |event| {
+        userdata.send_event(Event::WindowEvent {
+            window_id: RootWindowId(WindowId(window)),
+            event: WindowEvent::Ime(event),
+        })
+    };
+    send(Ime::Preedit(String::new(), None));
+    if !text.is_empty() {
+        send(Ime::Commit(text));
+    }
+}
+
+/// Whether keys that were typed are still waiting to be handled: more of a syllable may follow.
+fn are_keys_waiting() -> bool {
+    (unsafe { GetQueueStatus(QS_KEY) } >> 16) & QS_KEY != 0
+}
+
 /// Implementation detail of [EventLoop::wait_for_messages].
 ///
 /// Does actual system-level waiting and doesn't process any messages itself,
@@ -1135,6 +1154,25 @@ unsafe fn public_window_callback_inner(
         .catch_unwind(mods_changed_callback)
         .unwrap_or_else(|| result = ProcResult::Value(-1));
 
+    // A held syllable goes out before whatever does not continue it.
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN if wparam as u16 == VK_PROCESSKEY => {
+            userdata.window_state_lock().ime_end_expected = true;
+        },
+        // Shift alone doesn't end a syllable: `ㅆ` is typed with it.
+        WM_KEYDOWN if wparam as u16 == VK_SHIFT => (),
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+        | WM_XBUTTONDOWN | WM_KILLFOCUS
+            if userdata.window_state_lock().ime_state != ImeState::Preedit =>
+        {
+            let cut = userdata.window_state_lock().ime_cut.take();
+            if let Some(cut) = cut {
+                send_ime_commit(window, userdata, cut);
+            }
+        },
+        _ => (),
+    }
+
     let keyboard_callback = || {
         use crate::event::WindowEvent::KeyboardInput;
         let events =
@@ -1545,16 +1583,20 @@ unsafe fn public_window_callback_inner(
                 // first, receive composing result if exist.
                 if (lparam as u32 & GCS_RESULTSTR) != 0 {
                     if let Some(text) = unsafe { ime_context.get_composed_text() } {
-                        userdata.window_state_lock().ime_state = ImeState::Enabled;
-
-                        userdata.send_event(Event::WindowEvent {
-                            window_id: RootWindowId(WindowId(window)),
-                            event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),
-                        });
-                        userdata.send_event(Event::WindowEvent {
-                            window_id: RootWindowId(WindowId(window)),
-                            event: WindowEvent::Ime(Ime::Commit(text)),
-                        });
+                        let cut = {
+                            let mut w = userdata.window_state_lock();
+                            w.ime_state = ImeState::Enabled;
+                            w.ime_cut.take()
+                        };
+                        match cut.as_deref().and_then(|cut| super::hangul::join(cut, &text)) {
+                            Some(joined) if are_keys_waiting() => {
+                                userdata.window_state_lock().ime_cut = Some(joined)
+                            },
+                            Some(joined) => send_ime_commit(window, userdata, joined),
+                            None => {
+                                send_ime_commit(window, userdata, cut.unwrap_or_default() + &text)
+                            },
+                        }
                     }
                 }
 
@@ -1564,7 +1606,19 @@ unsafe fn public_window_callback_inner(
                         unsafe { ime_context.get_composing_text_and_cursor() }
                     {
                         userdata.window_state_lock().ime_state = ImeState::Preedit;
-                        let cursor_range = first.map(|f| (f, last.unwrap_or(f)));
+                        userdata.window_state_lock().ime_end_expected = false;
+                        let mut cursor_range = first.map(|f| (f, last.unwrap_or(f)));
+                        let mut text = text;
+                        let cut = userdata.window_state_lock().ime_cut.take();
+                        if let Some(cut) = cut {
+                            if let Some(joined) = super::hangul::join(&cut, &text) {
+                                userdata.window_state_lock().ime_cut = Some(cut);
+                                cursor_range = Some((joined.len(), joined.len()));
+                                text = joined;
+                            } else {
+                                send_ime_commit(window, userdata, cut);
+                            }
+                        }
 
                         userdata.send_event(Event::WindowEvent {
                             window_id: RootWindowId(WindowId(window)),
@@ -1589,14 +1643,21 @@ unsafe fn public_window_callback_inner(
                     // trying receiving composing result and commit if exists.
                     let ime_context = unsafe { ImeContext::current(window) };
                     if let Some(text) = unsafe { ime_context.get_composed_text() } {
-                        userdata.send_event(Event::WindowEvent {
-                            window_id: RootWindowId(WindowId(window)),
-                            event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),
-                        });
-                        userdata.send_event(Event::WindowEvent {
-                            window_id: RootWindowId(WindowId(window)),
-                            event: WindowEvent::Ime(Ime::Commit(text)),
-                        });
+                        let (cut, is_early) = {
+                            let mut w = userdata.window_state_lock();
+                            (w.ime_cut.take(), !w.ime_end_expected && are_keys_waiting())
+                        };
+                        let joined = cut.as_deref().and_then(|cut| super::hangul::join(cut, &text));
+                        let text = joined.unwrap_or_else(|| cut.unwrap_or_default() + &text);
+                        if is_early {
+                            // Still shown as being composed; the waiting keys decide what it is.
+                            let mut w = userdata.window_state_lock();
+                            w.ime_cut = Some(text);
+                            w.ime_state = ImeState::Disabled;
+                            result = ProcResult::DefWindowProc(wparam);
+                            return;
+                        }
+                        send_ime_commit(window, userdata, text);
                     }
                 }
 

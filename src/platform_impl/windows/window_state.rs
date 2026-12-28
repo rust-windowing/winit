@@ -45,6 +45,10 @@ pub(crate) struct WindowState {
 
     pub ime_state: ImeState,
     pub ime_allowed: bool,
+    /// A key or this crate gave the IME a reason to end the composition.
+    pub ime_end_expected: bool,
+    /// What the IME closed while keys were still waiting, not committed yet.
+    pub ime_cut: Option<String>,
 
     // Used by WM_NCACTIVATE, WM_SETFOCUS and WM_KILLFOCUS
     pub is_active: bool,
@@ -169,6 +173,8 @@ impl WindowState {
 
             ime_state: ImeState::Disabled,
             ime_allowed: false,
+            ime_end_expected: false,
+            ime_cut: None,
 
             is_active: false,
             is_focused: false,
