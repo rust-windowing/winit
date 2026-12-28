@@ -39,3 +39,7 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Fixed
+
+- On Windows, fix Hangul syllables falling apart into jamo when a mouse button is pressed while the event loop is busy and keys are still waiting.
