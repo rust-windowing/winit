@@ -1558,8 +1558,9 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / x11 / Orbital:** Unsupported.
+    /// - **iOS / x11 / Orbital:** Unsupported.
     /// - **Wayland:** Only returns theme overrides.
+    /// - **Android:** The night mode of the activity's configuration.
     fn theme(&self) -> Option<Theme>;
 
     /// Prevents the window contents from being captured by other apps.
