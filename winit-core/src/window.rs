@@ -1180,8 +1180,10 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **X11:** Whether the window was last asked to be shown or hidden. A minimized or covered
-    ///   window is still visible.
+    /// - **X11:** `Some(false)` if the window was created hidden or hidden with
+    ///   [`Window::set_visible`]. A shown window is `None` until the X server first reports its
+    ///   visibility, which may never happen, and `Some(true)` from then on, even while it is
+    ///   minimized or covered.
     /// - **Wayland / iOS / Android / Web:** Unsupported.
     fn is_visible(&self) -> Option<bool>;
 

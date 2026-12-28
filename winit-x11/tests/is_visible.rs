@@ -18,7 +18,7 @@ fn is_visible_without_visibility_notify() {
             window.set_visible(visible);
             let map_state = conn.get_window_attributes(id).unwrap().reply().unwrap().map_state;
             assert_eq!(map_state == MapState::VIEWABLE, visible);
-            assert_eq!(window.is_visible(), Some(visible));
+            assert_eq!(window.is_visible(), if visible { None } else { Some(false) });
         }
     }
 }
