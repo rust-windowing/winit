@@ -365,6 +365,25 @@ pub enum WindowEvent {
         /// - **macOS / Wayland:** Reported.
         /// - **Windows / X11 / Web / Orbital / iOS / Android:** Always [`ScrollSource::Unknown`].
         source: ScrollSource,
+
+        /// The number of wheel notches this event represents, as `(horizontal, vertical)`.
+        ///
+        /// `1.0` is one notch of a standard wheel, unaffected by scroll acceleration or
+        /// lines-per-notch settings. It can be fractional for high-resolution wheels, and uses
+        /// the same sign convention as [`MouseScrollDelta`]. `None` if the event doesn't come from
+        /// a notched wheel, or the platform can't tell.
+        ///
+        /// To act once per notch, add up this value across events and act on each whole notch,
+        /// keeping the remainder. A single event can be less than one notch, or more than one.
+        ///
+        /// ## Platform-specific
+        ///
+        /// - **macOS:** `None` for touchpads and momentum scrolling.
+        /// - **Wayland:** `None` for touchpads and other continuous sources, as long as the
+        ///   compositor reports the scroll source. Compositors may scale the value.
+        /// - **Windows / X11:** Also `Some` for touchpads.
+        /// - **Web / iOS / Android / Orbital:** Always `None`.
+        tick_count: Option<(f64, f64)>,
     },
 
     /// An mouse button press has been received.
@@ -897,6 +916,10 @@ pub enum DeviceEvent {
     /// Physical scroll event
     MouseWheel {
         delta: MouseScrollDelta,
+        /// The number of wheel notches this event represents.
+        ///
+        /// See [`WindowEvent::MouseWheel::tick_count`] for details.
+        tick_count: Option<(f64, f64)>,
     },
 
     Button {
@@ -1884,6 +1907,7 @@ mod tests {
                 delta: event::MouseScrollDelta::LineDelta(0.0, 0.0),
                 phase: event::TouchPhase::Started,
                 source: event::ScrollSource::Unknown,
+                tick_count: None,
             });
             with_window_event(PointerButton {
                 device_id: None,
@@ -1941,7 +1965,10 @@ mod tests {
             let mut with_device_event: &mut dyn FnMut(event::DeviceEvent) = &mut $closure;
 
             with_device_event(PointerMotion { delta: (0.0, 0.0).into() });
-            with_device_event(MouseWheel { delta: event::MouseScrollDelta::LineDelta(0.0, 0.0) });
+            with_device_event(MouseWheel {
+                delta: event::MouseScrollDelta::LineDelta(0.0, 0.0),
+                tick_count: None,
+            });
             with_device_event(Button { button: 0, state: event::ElementState::Pressed });
         }};
     }
