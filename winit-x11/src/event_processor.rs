@@ -1,9 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::mem::MaybeUninit;
-use std::os::raw::{c_char, c_int, c_long, c_ulong};
+use std::os::raw::{c_char, c_int, c_long, c_uint, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dpi::{PhysicalPosition, PhysicalSize};
 use tracing::warn;
@@ -51,6 +52,18 @@ use crate::window::UnownedWindow;
 /// The maximum amount of X modifiers to replay.
 pub const MAX_MOD_REPLAY_LEN: usize = 32;
 
+/// Longest wait for a key event the input method took.
+const IME_HELD_KEY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Key event the input method took.
+#[derive(Debug)]
+pub struct ImeHeldKey {
+    ty: c_int,
+    keycode: c_uint,
+    time: xlib::Time,
+    given: Instant,
+}
+
 /// The X11 documentation states: "Keycodes lie in the inclusive range `[8, 255]`".
 const KEYCODE_OFFSET: u8 = 8;
 
@@ -81,6 +94,8 @@ pub struct EventProcessor {
     // since they are not unique and could be duplicated in case of sequence of key events is
     // delivered at near the same time.
     pub xfiltered_modifiers: VecDeque<u8>,
+    /// Key events the input method took and may still hand back, oldest first.
+    pub ime_held_keys: VecDeque<ImeHeldKey>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
     pub timestamp_extender: Cell<TimeStampExtender>,
@@ -103,14 +118,30 @@ impl EventProcessor {
                     ime.send_xim_area(window_id, x, y, w, h);
                 },
                 ImeRequest::Allow(window_id, allowed) => {
-                    ime.set_ime_allowed(window_id, allowed);
+                    let focused = self.active_window == Some(window_id as xproto::Window);
+                    ime.set_ime_allowed(window_id, allowed, focused);
                 },
             }
+        }
+
+        self.ime_held_keys.retain(|key| key.given.elapsed() < IME_HELD_KEY_TIMEOUT);
+        if self.ime_held_keys.is_empty()
+            && let Some(ime) = self.target.ime.as_mut()
+        {
+            ime.get_mut().reset_disabled();
         }
 
         // Drain IME events.
         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
             let window_id = mkwid(window as xproto::Window);
+
+            // The input method may still compose from keys it got before IME was disabled.
+            let is_preedit =
+                matches!(event, ImeEvent::Start | ImeEvent::Update(..) | ImeEvent::End);
+            if is_preedit && !self.is_ime_allowed(window) {
+                continue;
+            }
+
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
                 ImeEvent::Start => {
@@ -150,6 +181,10 @@ impl EventProcessor {
         }
     }
 
+    fn is_ime_allowed(&self, window: XWindow) -> bool {
+        self.target.ime.as_ref().is_some_and(|ime| ime.borrow().is_ime_allowed(window))
+    }
+
     fn process_xevent(&mut self, xev: &mut XEvent, app: &mut dyn ApplicationHandler) {
         let event_type = xev.get_type();
 
@@ -157,15 +192,30 @@ impl EventProcessor {
         // and forward back. This is not desired for e.g. games since some IMEs may delay the input
         // and game can toggle IME back when e.g. typing into some field where latency won't really
         // matter.
+        //
+        // The exception is when the input method still holds keys from before IME was disabled.
+        // libX11 answers it from `filter_event` when such a key comes back and it may not hand
+        // back the next one until then. New keys take the same path to stay in order.
         let filtered = if event_type == xlib::KeyPress || event_type == xlib::KeyRelease {
-            let ime = self.target.ime.as_ref();
-            let window = self.active_window.map(|window| window as XWindow);
-            let forward_to_ime = ime
-                .and_then(|ime| window.map(|window| ime.borrow().is_ime_allowed(window)))
-                .unwrap_or(false);
+            let key: &XKeyEvent = xev.as_ref();
+            let (keycode, time) = (key.keycode, key.time);
+            let forward_to_ime = !self.ime_held_keys.is_empty()
+                || self.active_window.is_some_and(|window| self.is_ime_allowed(window as XWindow));
+
+            // Keys come back in order. The input method consumed those before this one.
+            if let Some(held) = self
+                .ime_held_keys
+                .iter()
+                .position(|key| (key.ty, key.keycode, key.time) == (event_type, keycode, time))
+            {
+                self.ime_held_keys.drain(..=held);
+            }
 
             let filtered = forward_to_ime && self.filter_event(xev);
             if filtered {
+                let given = Instant::now();
+                self.ime_held_keys.push_back(ImeHeldKey { ty: event_type, keycode, time, given });
+
                 let xev: &XKeyEvent = xev.as_ref();
                 if self.xmodmap.is_modifier(xev.keycode as u8) {
                     // Don't grow the buffer past the `MAX_MOD_REPLAY_LEN`. This could happen
@@ -1183,6 +1233,11 @@ impl EventProcessor {
                 self.send_modifiers(window_id, self.modifiers.get(), true, app);
             }
 
+            return;
+        }
+
+        // Drop what the input method commits after IME was disabled.
+        if !self.is_ime_allowed(window as XWindow) {
             return;
         }
 

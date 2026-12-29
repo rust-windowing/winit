@@ -197,6 +197,8 @@ pub struct ImeContext {
     pub(crate) ic: ffi::XIC,
     pub(crate) ic_area: ffi::XRectangle,
     pub(crate) allowed: bool,
+    /// Whether the context was created for IME input. Its style cannot change later.
+    pub(crate) composes: bool,
     // Since the data is passed shared between X11 XIM callbacks, but couldn't be directly free
     // from there we keep the pointer to automatically deallocate it.
     _client_data: Box<ImeContextClientData>,
@@ -245,6 +247,7 @@ impl ImeContext {
             ic,
             ic_area: ffi::XRectangle { x: 0, y: 0, width: 0, height: 0 },
             allowed,
+            composes: allowed,
             _client_data: unsafe { Box::from_raw(client_data) },
         };
 
