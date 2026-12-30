@@ -624,7 +624,10 @@ declare_class!(
 
         #[method(mouseMoved:)]
         fn mouse_moved(&self, event: &NSEvent) {
-            self.mouse_motion(event);
+            // Just after the cursor leaves the window, AppKit sometimes sends a `mouseMoved:`
+            // event with a bogus `locationInWindow`, so ask the window where the cursor is.
+            let window_point = unsafe { self.window().mouseLocationOutsideOfEventStream() };
+            self.mouse_motion_at(event, window_point);
         }
 
         #[method(mouseDragged:)]
@@ -1059,7 +1062,10 @@ impl WinitView {
     }
 
     fn mouse_motion(&self, event: &NSEvent) {
-        let window_point = unsafe { event.locationInWindow() };
+        self.mouse_motion_at(event, unsafe { event.locationInWindow() });
+    }
+
+    fn mouse_motion_at(&self, event: &NSEvent, window_point: NSPoint) {
         let view_point = self.convertPoint_fromView(window_point, None);
         let frame = self.frame();
 
