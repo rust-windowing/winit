@@ -10,7 +10,7 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     UIApplication, UICoordinateSpace, UIResponder, UIScreen, UIScreenOverscanCompensation,
-    UIViewController, UIWindow, UIWindowScene,
+    UIViewController, UIWindow,
 };
 use tracing::{debug, warn};
 
@@ -24,7 +24,7 @@ use crate::event::{Event, WindowEvent};
 use crate::icon::Icon;
 use crate::platform::ios::{ScreenEdge, StatusBarStyle, ValidOrientations};
 use crate::platform_impl::platform::{
-    app_state, monitor, ActiveEventLoop, Fullscreen, MonitorHandle,
+    app_state, monitor, scene, ActiveEventLoop, Fullscreen, MonitorHandle,
 };
 use crate::window::{
     CursorGrabMode, ImePurpose, ResizeDirection, Theme, UserAttentionType, WindowAttributes,
@@ -82,16 +82,11 @@ impl WinitUIWindow {
     ) -> Retained<Self> {
         let this: Retained<Self> = unsafe { msg_send_id![mtm.alloc(), initWithFrame: frame] };
 
-        this.setRootViewController(Some(view_controller));
+        // This has to come before setting the root view controller, which otherwise doesn't get the
+        // scene's orientation, and reports the safe area of a portrait window in a landscape one.
+        scene::attach(mtm, &this);
 
-        // Windows in apps that adopt the scene life cycle are only shown once attached to a scene.
-        if app_state::os_capabilities().scenes && unsafe { this.windowScene() }.is_none() {
-            let scenes = unsafe { UIApplication::sharedApplication(mtm).connectedScenes() };
-            let scene = scenes.iter().find(|scene| scene.isKindOfClass(UIWindowScene::class()));
-            // SAFETY: Just checked that the scene is a `UIWindowScene`.
-            let scene = scene.map(|scene| unsafe { &*(scene as *const _ as *const UIWindowScene) });
-            unsafe { this.setWindowScene(scene) };
-        }
+        this.setRootViewController(Some(view_controller));
 
         match window_attributes.fullscreen.clone().map(Into::into) {
             Some(Fullscreen::Exclusive(ref video_mode)) => {

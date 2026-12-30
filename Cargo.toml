@@ -183,6 +183,8 @@ features = [
     "block2",
     "dispatch",
     "NSArray",
+    "NSBundle",
+    "NSDictionary",
     "NSEnumerator",
     "NSGeometry",
     "NSObjCRuntime",
