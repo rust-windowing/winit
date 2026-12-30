@@ -1064,6 +1064,12 @@ impl EventProcessor {
             self.process_dpi_change(app);
         }
 
+        if atom == atoms[_NET_WM_STATE] {
+            self.with_window(xev.window as xproto::Window, |window| {
+                window.net_wm_state_notify();
+            });
+        }
+
         if let Some(data) = self.target.data_transfer_state.get_mut().check_incr_receive_data(xev) {
             app.window_event(&self.target, data.window(), data.into_event());
         }

@@ -371,6 +371,8 @@ pub struct SharedState {
     pub(crate) fullscreen: Option<Fullscreen>,
     // Set when application calls `set_fullscreen` when window is not visible
     pub(crate) desired_fullscreen: Option<Option<Fullscreen>>,
+    // Set when we asked the window manager to enter or leave fullscreen and it hasn't done so yet
+    pub(crate) pending_fullscreen: Option<bool>,
     // Used to restore position after exiting fullscreen
     pub restore_position: Option<(i32, i32)>,
     // Used to restore video mode after exiting fullscreen
@@ -414,6 +416,7 @@ impl SharedState {
             dpi_adjusted: None,
             fullscreen: None,
             desired_fullscreen: None,
+            pending_fullscreen: None,
             restore_position: None,
             desktop_video_mode: None,
             frame_extents: None,
@@ -1043,6 +1046,13 @@ impl UnownedWindow {
         flusher
     }
 
+    fn restore_desktop_video_mode(&self, shared_state: &mut SharedState) {
+        let (monitor_id, mode_id) = shared_state.desktop_video_mode.take().unwrap();
+        self.xconn
+            .set_crtc_config(monitor_id, mode_id)
+            .expect("failed to restore desktop video mode");
+    }
+
     fn set_fullscreen_inner(
         &self,
         fullscreen: Option<Fullscreen>,
@@ -1063,6 +1073,9 @@ impl UnownedWindow {
             return Ok(None);
         }
         shared_state_lock.fullscreen.clone_from(&fullscreen);
+        if old_fullscreen.is_some() != fullscreen.is_some() {
+            shared_state_lock.pending_fullscreen = Some(fullscreen.is_some());
+        }
 
         match (&old_fullscreen, &fullscreen) {
             // Store the desktop video mode before entering exclusive
@@ -1080,10 +1093,7 @@ impl UnownedWindow {
             // Restore desktop video mode upon exiting exclusive fullscreen
             (&Some(Fullscreen::Exclusive(..)), &None)
             | (&Some(Fullscreen::Exclusive(..)), &Some(Fullscreen::Borderless(_))) => {
-                let (monitor_id, mode_id) = shared_state_lock.desktop_video_mode.take().unwrap();
-                self.xconn
-                    .set_crtc_config(monitor_id, mode_id)
-                    .expect("failed to restore desktop video mode");
+                self.restore_desktop_video_mode(&mut shared_state_lock);
             },
             _ => (),
         }
@@ -1201,6 +1211,48 @@ impl UnownedWindow {
                     self.set_fullscreen(fullscreen);
                 }
             },
+        }
+    }
+
+    // Called by EventProcessor when the `_NET_WM_STATE` property has changed
+    pub(crate) fn net_wm_state_notify(&self) {
+        let atoms = self.xconn.atoms();
+        let state = self.xconn.get_property(
+            self.xwindow,
+            atoms[_NET_WM_STATE],
+            xproto::Atom::from(xproto::AtomEnum::ATOM),
+        );
+        let is_fullscreen = match state {
+            Ok(state) => state.contains(&atoms[_NET_WM_STATE_FULLSCREEN]),
+            // The window may already be gone.
+            Err(util::GetPropertyError::X11rbError(_)) => return,
+            // The property isn't set.
+            Err(_) => false,
+        };
+
+        let mut shared_state = self.shared_state_lock();
+
+        // The window manager hasn't handled our own request yet.
+        if shared_state.pending_fullscreen.is_some_and(|pending| pending != is_fullscreen) {
+            return;
+        }
+        shared_state.pending_fullscreen = None;
+
+        if is_fullscreen {
+            shared_state.fullscreen.get_or_insert(Fullscreen::Borderless(None));
+            return;
+        }
+
+        // The window manager took the window out of fullscreen, so clean up as when leaving it
+        // ourselves.
+        let Some(fullscreen) = shared_state.fullscreen.take() else { return };
+        if let Fullscreen::Exclusive(..) = fullscreen {
+            self.restore_desktop_video_mode(&mut shared_state);
+        }
+        if let Some(position) = shared_state.restore_position.take() {
+            drop(shared_state);
+            self.set_position_inner(position.0, position.1)
+                .expect_then_ignore_error("Failed to restore window position");
         }
     }
 
