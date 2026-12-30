@@ -489,8 +489,8 @@ impl WindowState {
                 }
             },
             WindowType::Popup { popup, xdg_positioner, .. } => {
-                let size = surface_size.to_logical(self.scale_factor());
-                xdg_positioner.set_size(size.width, size.height);
+                let size = surface_size.to_logical::<i32>(self.scale_factor());
+                xdg_positioner.set_size(size.width.max(1), size.height.max(1));
                 if popup.xdg_popup().version() >= 3 {
                     popup.reposition(xdg_positioner, 0);
                 }
@@ -500,8 +500,18 @@ impl WindowState {
         self.surface_size_physical()
     }
 
+    /// Raise the size to the smallest one the surface can have, an empty size is a protocol error.
+    fn at_least_min_size(&self, size: LogicalSize<u32>) -> LogicalSize<u32> {
+        let min = match &self.window {
+            WindowType::Window { .. } | WindowType::Dialog { .. } => MIN_WINDOW_SIZE,
+            WindowType::Popup { .. } => LogicalSize::new(1, 1),
+        };
+        LogicalSize::new(size.width.max(min.width), size.height.max(min.height))
+    }
+
     /// Resize the window to the new surface size.
     fn resize(&mut self, surface_size: LogicalSize<u32>) {
+        let surface_size = self.at_least_min_size(surface_size);
         self.size = surface_size;
 
         // Update the stateless size.
@@ -658,15 +668,13 @@ impl WindowState {
     pub fn reload_min_max_hints(&mut self) {
         let Some(xdg_toplevel) = self.window.xdg_toplevel() else { return };
 
-        let (mut min, max) = if self.resizable {
-            (self.min_surface_size, self.max_surface_size)
+        let (min, max) = if self.resizable {
+            (self.at_least_min_size(self.min_surface_size), self.max_surface_size)
         } else {
-            (self.stateless_size, Some(self.stateless_size))
+            // Raise both, a maximum below the minimum is a protocol error.
+            let size = self.at_least_min_size(self.stateless_size);
+            (size, Some(size))
         };
-
-        // Ensure that the window has the right minimum size.
-        min.width = min.width.max(MIN_WINDOW_SIZE.width);
-        min.height = min.height.max(MIN_WINDOW_SIZE.height);
 
         // Add the borders.
         let add_borders = |size: LogicalSize<u32>| {
