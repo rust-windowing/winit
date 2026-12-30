@@ -93,6 +93,15 @@ pub(crate) fn scene_will_connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let windows = WINDOWS_WITHOUT_SCENE.get(mtm).take();
     for window in windows.iter().filter_map(Weak::load) {
         window.setWindowScene(Some(scene));
+        // The root view controller doesn't pick up the orientation of a scene that is set after it,
+        // which gives landscape applications the safe area of a portrait one. Set it again, unless
+        // it presents a dialog, which removing it would dismiss.
+        if let Some(view_controller) = window.rootViewController()
+            && view_controller.presentedViewController().is_none()
+        {
+            window.setRootViewController(None);
+            window.setRootViewController(Some(&view_controller));
+        }
         // Winit shows its windows when creating them, but that has no effect without a scene.
         if !window.isHidden() {
             window.makeKeyAndVisible();
