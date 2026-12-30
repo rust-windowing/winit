@@ -24,7 +24,7 @@ use crate::event::{Event, WindowEvent};
 use crate::icon::Icon;
 use crate::platform::ios::{ScreenEdge, StatusBarStyle, ValidOrientations};
 use crate::platform_impl::platform::{
-    app_state, monitor, ActiveEventLoop, Fullscreen, MonitorHandle,
+    app_state, monitor, scene, ActiveEventLoop, Fullscreen, MonitorHandle,
 };
 use crate::window::{
     CursorGrabMode, ImePurpose, ResizeDirection, Theme, UserAttentionType, WindowAttributes,
@@ -81,6 +81,10 @@ impl WinitUIWindow {
         view_controller: &UIViewController,
     ) -> Retained<Self> {
         let this: Retained<Self> = unsafe { msg_send_id![mtm.alloc(), initWithFrame: frame] };
+
+        // This has to come before setting the root view controller, which otherwise doesn't get the
+        // scene's orientation, and reports the safe area of a portrait window in a landscape one.
+        scene::attach(mtm, &this);
 
         this.setRootViewController(Some(view_controller));
 
