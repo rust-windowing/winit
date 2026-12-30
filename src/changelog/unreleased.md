@@ -39,3 +39,7 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Fixed
+
+- On macOS, fix bogus `WindowEvent::CursorMoved` position sometimes reported just after the cursor leaves the window.
