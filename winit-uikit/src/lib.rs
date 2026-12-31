@@ -3,12 +3,6 @@
 //! Winit requires iOS 15.0, tvOS 15.0, Mac Catalyst 15.0 or visionOS 1.0 at runtime, and must be
 //! built with the version 26 SDKs (Xcode 26) or newer.
 //!
-//! This is higher than [the default deployment target of `rustc`][rustc-ios-version], so you should
-//! set the `IPHONEOS_DEPLOYMENT_TARGET` environment variable (`TVOS_DEPLOYMENT_TARGET` on tvOS) to
-//! `15.0` or higher when building, and `MinimumOSVersion` in your `Info.plist` to match.
-//!
-//! [rustc-ios-version]: https://doc.rust-lang.org/rustc/platform-support/apple-ios.html#os-version
-//!
 //! ## Running on Mac Catalyst
 //!
 //! Mac Catalyst allows running applications using UIKit on macOS, which can be very useful for
