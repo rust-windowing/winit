@@ -7,8 +7,7 @@ use std::{fmt, hash, ptr};
 use dispatch2::{MainThreadBound, run_on_main};
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, Message, available};
-use objc2_foundation::NSInteger;
+use objc2::{MainThreadMarker, Message};
 use objc2_ui_kit::{UIScreen, UIScreenMode};
 use winit_core::monitor::{MonitorHandleProvider, VideoMode};
 
@@ -224,28 +223,7 @@ impl MonitorHandle {
 }
 
 fn refresh_rate_millihertz(uiscreen: &UIScreen) -> Option<NonZeroU32> {
-    let refresh_rate_millihertz: NSInteger = {
-        if available!(ios = 10.3, tvos = 10.2) {
-            uiscreen.maximumFramesPerSecond()
-        } else {
-            // https://developer.apple.com/library/archive/technotes/tn2460/_index.html
-            // https://en.wikipedia.org/wiki/IPad_Pro#Model_comparison
-            //
-            // All iOS devices support 60 fps, and on devices where `maximumFramesPerSecond` is not
-            // supported, they are all guaranteed to have 60hz refresh rates. This does not
-            // correctly handle external displays. ProMotion displays support 120fps, but they were
-            // introduced at the same time as the `maximumFramesPerSecond` API.
-            //
-            // FIXME: earlier OSs could calculate the refresh rate using
-            // `-[CADisplayLink duration]`.
-            tracing::warn!(
-                "`maximumFramesPerSecond` requires iOS 10.3+ or tvOS 10.2+. Defaulting to 60 fps"
-            );
-            60
-        }
-    };
-
-    NonZeroU32::new(refresh_rate_millihertz as u32 * 1000)
+    NonZeroU32::new(uiscreen.maximumFramesPerSecond() as u32 * 1000)
 }
 
 pub fn uiscreens(mtm: MainThreadMarker) -> VecDeque<MonitorHandle> {

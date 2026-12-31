@@ -125,10 +125,9 @@ pub struct EventLoop {
     mtm: MainThreadMarker,
     window_target: ActiveEventLoop,
 
-    // Since iOS 9.0, we no longer need to remove the observers before they are deallocated; the
-    // system instead cleans it up next time it would have posted a notification to it.
-    //
-    // Though we do still need to keep the observers around to prevent them from being deallocated.
+    // We don't need to remove the observers before they are deallocated (the system cleans them up
+    // the next time it would have posted a notification to them), but we do need to keep them
+    // around to prevent them from being deallocated.
     _did_finish_launching_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _did_become_active_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _will_resign_active_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,

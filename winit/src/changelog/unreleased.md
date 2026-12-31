@@ -41,6 +41,8 @@ changelog entry.
 ### Changed
 
 - Bump MSRV from `1.86` to `1.88`.
+- On iOS, bump the minimum supported version to iOS 15 (and tvOS 15), and the minimum SDK to 26.
+- On iOS 15, non-modal dialogs no longer dim and block their parent.
 
 ### Fixed
 

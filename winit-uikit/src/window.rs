@@ -9,12 +9,12 @@ use dpi::{
     Position, Size,
 };
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, available, class, define_class, msg_send};
+use objc2::{MainThreadMarker, class, define_class, msg_send};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
-    UIApplication, UICoordinateSpace, UIEdgeInsets, UIResponder, UIScreen,
-    UIScreenOverscanCompensation, UIView, UIViewController, UIWindow,
+    UICoordinateSpace, UIResponder, UIScreen, UIScreenOverscanCompensation, UIView,
+    UIViewController, UIWindow,
 };
 use tracing::{debug, debug_span, warn};
 use winit_core::cursor::Cursor;
@@ -272,15 +272,7 @@ impl Inner {
     }
 
     pub fn safe_area(&self) -> PhysicalInsets<u32> {
-        let insets = if available!(ios = 11.0, tvos = 11.0, visionos = 1.0) {
-            self.view.safeAreaInsets()
-        } else {
-            // Assume the status bar frame is the only thing that obscures the view
-            let app = UIApplication::sharedApplication(MainThreadMarker::new().unwrap());
-            #[allow(deprecated)]
-            let status_bar_frame = app.statusBarFrame();
-            UIEdgeInsets { top: status_bar_frame.size.height, left: 0.0, bottom: 0.0, right: 0.0 }
-        };
+        let insets = self.view.safeAreaInsets();
         let insets = LogicalInsets::new(insets.top, insets.left, insets.bottom, insets.right);
         insets.to_physical(self.scale_factor())
     }
@@ -626,7 +618,7 @@ impl Window {
         let view_controller = WinitViewController::new(mtm, &ios_attributes, &view);
 
         let window = if dialog_parent.is_some() {
-            view_controller.configure_as_dialog(mtm, window_attributes.modal);
+            view_controller.configure_as_dialog(window_attributes.modal);
             if let Some(size) = window_attributes.surface_size {
                 let size = size.to_logical::<f64>(screen.scale() as f64);
                 view_controller.setPreferredContentSize(CGSize::new(size.width, size.height));
