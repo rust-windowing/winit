@@ -53,10 +53,10 @@
 //! ```sh
 //! if [ "$PLATFORM_NAME" != "iphonesimulator" ]; then
 //!     TARGET=aarch64-apple-ios
-//! elif [ "$(uname -m)" = "arm64" ]; then
-//!     TARGET=aarch64-apple-ios-sim
-//! else
+//! elif [ "$(uname -m)" = "x86_64" ]; then
 //!     TARGET=x86_64-apple-ios # Simulator on Intel Macs
+//! else
+//!     TARGET=aarch64-apple-ios-sim
 //! fi
 //!
 //! cargo build --target="$TARGET"
