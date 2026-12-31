@@ -83,13 +83,16 @@ impl WindowArea {
     }
 }
 
-pub fn is_maximized(window: HWND) -> bool {
+pub fn window_placement(window: HWND) -> Option<WINDOWPLACEMENT> {
     unsafe {
         let mut placement: WINDOWPLACEMENT = mem::zeroed();
         placement.length = mem::size_of::<WINDOWPLACEMENT>() as u32;
-        GetWindowPlacement(window, &mut placement);
-        placement.showCmd == SW_MAXIMIZE as u32
+        (GetWindowPlacement(window, &mut placement) != 0).then_some(placement)
     }
+}
+
+pub fn is_maximized(window: HWND) -> bool {
+    window_placement(window).is_some_and(|placement| placement.showCmd == SW_MAXIMIZE as u32)
 }
 
 pub fn set_cursor_hidden(hidden: bool) {

@@ -53,6 +53,9 @@ changelog entry.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 - On Web, fix chorded mouse button presses and releases reporting the wrong `ElementState`.
 
+- On Windows, fill the monitor when a maximized undecorated window enters
+  borderless fullscreen, and restore its previous placement when leaving.
+
 ## Unreleased
 
 ### Added

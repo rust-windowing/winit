@@ -38,10 +38,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, EnableMenuItem,
     FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_ROOT,
     GW_OWNER, GWLP_HINSTANCE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetParent, GetPropW, GetSystemMenu, GetSystemMetrics, GetWindow, GetWindowPlacement,
-    GetWindowTextLengthW, GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, LoadCursorW, MENU_ITEM_STATE,
-    MF_BYCOMMAND, MFS_DISABLED, MFS_ENABLED, NID_READY, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    GetParent, GetPropW, GetSystemMenu, GetSystemMetrics, GetWindow, GetWindowTextLengthW,
+    GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, LoadCursorW, MENU_ITEM_STATE, MF_BYCOMMAND,
+    MFS_DISABLED, MFS_ENABLED, NID_READY, PM_NOREMOVE, PeekMessageW, PostMessageW,
     RegisterClassExW, RemovePropW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
     SC_SIZE, SM_DIGITIZER, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetPropW,
@@ -1058,13 +1058,11 @@ impl CoreWindow for Window {
             match &fullscreen {
                 Some(fullscreen) => {
                     // Save window bounds before entering fullscreen
-                    let placement = unsafe {
-                        let mut placement = mem::zeroed();
-                        GetWindowPlacement(window.hwnd(), &mut placement);
-                        placement
-                    };
-
-                    window_state.lock().unwrap().saved_window = Some(SavedWindow { placement });
+                    if old_fullscreen.is_none() {
+                        let placement = util::window_placement(window.hwnd());
+                        window_state.lock().unwrap().saved_window =
+                            placement.map(|placement| SavedWindow { placement });
+                    }
 
                     let monitor = match &fullscreen {
                         Fullscreen::Exclusive(monitor, _)
