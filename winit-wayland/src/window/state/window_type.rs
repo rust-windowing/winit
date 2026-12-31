@@ -21,6 +21,8 @@ pub enum WindowType {
         parent_origin: LogicalPosition<i32>,
 
         positioner: WindowPositioner,
+        reposition_token: u32,
+        reposition_pending: bool,
     },
     Dialog {
         dialog: Dialog,
