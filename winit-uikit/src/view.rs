@@ -492,7 +492,10 @@ impl WinitView {
         let use_force = touch.r#type() == UITouchType::Pencil
             || self.traitCollection().forceTouchCapability() == UIForceTouchCapability::Available;
 
-        use_force.then(|| calibrated_force(touch))
+        use_force.then(|| Force::Calibrated {
+            force: touch.force() as _,
+            max_possible_force: touch.maximumPossibleForce() as _,
+        })
     }
 
     fn determine_position(&self, touch: &Retained<UITouch>) -> PhysicalPosition<f64> {
@@ -710,7 +713,10 @@ impl WinitView {
         };
 
         TabletToolData {
-            force: Some(calibrated_force(touch)),
+            force: Some(Force::Calibrated {
+                force: touch.force() as _,
+                max_possible_force: touch.maximumPossibleForce() as _,
+            }),
             tangential_force: None, // iOS doesn't provide barrel pressure
             twist: None,            // iOS doesn't provide rotation/twist
             tilt: None,             // Will be calculated from angle if needed
@@ -783,13 +789,6 @@ impl WinitView {
                 },
             }),
         );
-    }
-}
-
-fn calibrated_force(touch: &UITouch) -> Force {
-    Force::Calibrated {
-        force: touch.force() as _,
-        max_possible_force: touch.maximumPossibleForce() as _,
     }
 }
 
