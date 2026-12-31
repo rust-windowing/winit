@@ -42,6 +42,9 @@ changelog entry.
 
 - Bump MSRV from `1.86` to `1.88`.
 
+### Changed
+- `MonitorHandleProvider::scale_factor` now returns `Option<f64>`.
+
 ### Fixed
 
 - On macOS, fix `ActiveEventLoop::start_drag` starting a drag that never runs, after which the next call panicked.
