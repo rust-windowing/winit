@@ -51,17 +51,17 @@
 //! binary" steps. The basic script should look something like:
 //!
 //! ```sh
-//! if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
-//!     # Build for Apple Silicon and Intel simulators, and merge the binaries with `lipo`.
-//!     cargo build --target=aarch64-apple-ios-sim --target=x86_64-apple-ios
-//!     lipo -create -output "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
-//!         target/aarch64-apple-ios-sim/debug/my_app \
-//!         target/x86_64-apple-ios/debug/my_app
+//! if [ "$PLATFORM_NAME" != "iphonesimulator" ]; then
+//!     TARGET=aarch64-apple-ios
+//! elif [ "$(uname -m)" = "arm64" ]; then
+//!     TARGET=aarch64-apple-ios-sim
 //! else
-//!     # Devices only need a single architecture.
-//!     cargo build --target=aarch64-apple-ios
-//!     cp target/aarch64-apple-ios/debug/my_app "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
+//!     TARGET=x86_64-apple-ios # Simulator on Intel Macs
 //! fi
+//!
+//! cargo build --target="$TARGET"
+//! # Place the result where Xcode expects it
+//! cp "target/$TARGET/debug/my_app" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
 //! ```
 //!
 //! Note that this is very much the overall idea; the script needs to be much more involved to
