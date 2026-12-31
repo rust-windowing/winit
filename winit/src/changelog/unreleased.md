@@ -75,3 +75,4 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+- On iOS, support the UIScene lifecycle (required by iOS 27)

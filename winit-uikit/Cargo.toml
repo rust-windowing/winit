@@ -64,6 +64,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPresentationController",
     "UIResponder",
     "UIRotationGestureRecognizer",
+    "UIScene",
     "UIScreen",
     "UIScreenMode",
     "UISheetPresentationController",
@@ -73,6 +74,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIView",
     "UIViewController",
     "UIWindow",
+    "UIWindowScene",
 ] }
 winit-common = { workspace = true, features = ["core-foundation", "event-handler", "foundation"] }
 
