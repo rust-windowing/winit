@@ -41,6 +41,7 @@ changelog entry.
 ### Changed
 
 - Bump MSRV from `1.86` to `1.88`.
+- Updated `windows-sys` to `v0.101`.
 
 ### Fixed
 
