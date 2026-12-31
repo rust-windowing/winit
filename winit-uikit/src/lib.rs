@@ -51,11 +51,17 @@
 //! binary" steps. The basic script should look something like:
 //!
 //! ```sh
-//! # Build desired targets based on `ARCHS` environment variable
-//! cargo build --target=aarch64-apple-ios-sim --target=x86_64-apple-ios
-//! # Merge these with `lipo`, and place the result in "$TARGET_BUILD_DIR/$EXECUTABLE_PATH", which
-//! # is understood by Xcode
-//! lipo -create -output "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" target/aarch64-apple-ios-sim/debug/my_app target/x86_64-apple-ios/debug/my_app
+//! if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
+//!     # Build for Apple Silicon and Intel simulators, and merge the binaries with `lipo`.
+//!     cargo build --target=aarch64-apple-ios-sim --target=x86_64-apple-ios
+//!     lipo -create -output "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
+//!         target/aarch64-apple-ios-sim/debug/my_app \
+//!         target/x86_64-apple-ios/debug/my_app
+//! else
+//!     # Devices only need a single architecture.
+//!     cargo build --target=aarch64-apple-ios
+//!     cp target/aarch64-apple-ios/debug/my_app "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
+//! fi
 //! ```
 //!
 //! Note that this is very much the overall idea; the script needs to be much more involved to
