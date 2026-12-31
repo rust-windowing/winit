@@ -128,6 +128,12 @@ impl WindowState {
             }
             surface.commit();
 
+            // Named cursors reuse this surface without setting a viewport destination.
+            // Queue the reset after committing so it leaves the custom cursor unchanged.
+            if let Some(viewport) = data.data().viewport() {
+                viewport.set_destination(-1, -1);
+            }
+
             let serial = pointer
                 .pointer()
                 .data::<PointerData<WinitPointerData>>()
