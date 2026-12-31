@@ -5,7 +5,7 @@ use std::time::Duration;
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, Message, available, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, Message, define_class, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect};
 use objc2_foundation::{NSObject, NSProcessInfo, NSSet, NSString};
 use objc2_ui_kit::{
@@ -489,29 +489,10 @@ impl WinitView {
     }
 
     fn determine_force(&self, touch: &Retained<UITouch>) -> Option<Force> {
-        let touch_type = touch.r#type();
-        if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
-            let use_force = match touch_type {
-                UITouchType::Pencil => true,
-                _ => {
-                    let trait_collection = self.traitCollection();
-                    trait_collection.forceTouchCapability() == UIForceTouchCapability::Available
-                },
-            };
+        let use_force = touch.r#type() == UITouchType::Pencil
+            || self.traitCollection().forceTouchCapability() == UIForceTouchCapability::Available;
 
-            if use_force {
-                let force = touch.force();
-                let max_possible_force = touch.maximumPossibleForce();
-                Some(Force::Calibrated {
-                    force: force as _,
-                    max_possible_force: max_possible_force as _,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        use_force.then(|| calibrated_force(touch))
     }
 
     fn determine_position(&self, touch: &Retained<UITouch>) -> PhysicalPosition<f64> {
@@ -723,28 +704,17 @@ impl WinitView {
     }
 
     fn tablet_tool_data_for_pencil(&self, touch: &UITouch) -> TabletToolData {
-        let force = if available!(ios = 9.0, tvos = 9.0, visionos = 1.0) {
-            let force_val = touch.force();
-            let max_force = touch.maximumPossibleForce();
-            Some(Force::Calibrated { force: force_val as _, max_possible_force: max_force as _ })
-        } else {
-            None
-        };
-
-        let angle = if available!(ios = 9.1, tvos = 9.0, visionos = 1.0) {
-            let altitude = touch.altitudeAngle();
-            let azimuth = touch.azimuthAngleInView(Some(self));
-            Some(TabletToolAngle { altitude: altitude as _, azimuth: azimuth as _ })
-        } else {
-            None
+        let angle = TabletToolAngle {
+            altitude: touch.altitudeAngle() as _,
+            azimuth: touch.azimuthAngleInView(Some(self)) as _,
         };
 
         TabletToolData {
-            force,
+            force: Some(calibrated_force(touch)),
             tangential_force: None, // iOS doesn't provide barrel pressure
             twist: None,            // iOS doesn't provide rotation/twist
             tilt: None,             // Will be calculated from angle if needed
-            angle,
+            angle: Some(angle),
         }
     }
 
@@ -813,6 +783,13 @@ impl WinitView {
                 },
             }),
         );
+    }
+}
+
+fn calibrated_force(touch: &UITouch) -> Force {
+    Force::Calibrated {
+        force: touch.force() as _,
+        max_possible_force: touch.maximumPossibleForce() as _,
     }
 }
 

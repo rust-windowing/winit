@@ -596,9 +596,8 @@ impl WindowAttributes {
     ///   to restore it from while the parent stays disabled.
     /// - **macOS:** Implemented by presenting the dialog as a sheet on its parent window.
     /// - **iOS:** A modal dialog dims and blocks its parent (`isModalInPresentation`). A non-modal
-    ///   sheet leaves its parent undimmed and interactive on iOS 16+ (via
-    ///   `largestUndimmedDetentIdentifier`); on older versions, it blocks its parent like a modal
-    ///   one.
+    ///   sheet leaves its parent undimmed and interactive (via `largestUndimmedDetentIdentifier`),
+    ///   except on tvOS, where it blocks its parent like a modal one.
     /// - **X11, Web, Android, Orbital:** No effect, since [`WindowType::Dialog`] is not
     ///   implemented.
     #[inline]

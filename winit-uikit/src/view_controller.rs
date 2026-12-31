@@ -2,13 +2,14 @@ use std::cell::Cell;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, available, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, define_class, msg_send};
 use objc2_foundation::{NSObject, NSObjectProtocol};
+#[cfg(not(target_os = "tvos"))]
+use objc2_ui_kit::UISheetPresentationControllerDetentIdentifierLarge;
 use objc2_ui_kit::{
     UIAdaptivePresentationControllerDelegate, UIDevice, UIInterfaceOrientationMask,
-    UIModalPresentationStyle, UIPresentationController, UIRectEdge, UIResponder,
-    UISheetPresentationControllerDetent, UIStatusBarStyle, UIUserInterfaceIdiom, UIView,
-    UIViewController,
+    UIModalPresentationStyle, UIPresentationController, UIRectEdge, UIResponder, UIStatusBarStyle,
+    UIUserInterfaceIdiom, UIView, UIViewController,
 };
 use tracing::{debug_span, trace_span};
 use winit_core::event::WindowEvent;
@@ -199,14 +200,9 @@ impl WinitViewController {
 
     pub(crate) fn set_prefers_home_indicator_auto_hidden(&self, val: bool) {
         self.ivars().prefers_home_indicator_auto_hidden.set(val);
-        if available!(ios = 11.0, visionos = 1.0) {
-            self.setNeedsUpdateOfHomeIndicatorAutoHidden();
-        } else {
-            tracing::warn!(
-                "`setNeedsUpdateOfHomeIndicatorAutoHidden` requires iOS 11.0+ or visionOS. \
-                 Ignoring"
-            );
-        }
+        // Not available on tvOS.
+        #[cfg(not(target_os = "tvos"))]
+        self.setNeedsUpdateOfHomeIndicatorAutoHidden();
     }
 
     pub(crate) fn set_preferred_screen_edges_deferring_system_gestures(&self, val: ScreenEdge) {
@@ -215,14 +211,9 @@ impl WinitViewController {
             UIRectEdge(val.bits().into())
         };
         self.ivars().preferred_screen_edges_deferring_system_gestures.set(val);
-        if available!(ios = 11.0, visionos = 1.0) {
-            self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures();
-        } else {
-            tracing::warn!(
-                "`setNeedsUpdateOfScreenEdgesDeferringSystemGestures` requires iOS 11.0+ or \
-                 visionOS. Ignoring"
-            );
-        }
+        // Not available on tvOS.
+        #[cfg(not(target_os = "tvos"))]
+        self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures();
     }
 
     pub(crate) fn set_supported_interface_orientations(
@@ -289,17 +280,15 @@ impl WinitViewController {
     /// Configures this view controller to be presented as a dialog on its parent.
     ///
     /// A modal dialog dims and blocks its parent. A non-modal dialog leaves its parent
-    /// interactive where UIKit supports it (an undimmed sheet, iOS 16+), and is otherwise
-    /// presented like a modal one.
-    pub(crate) fn configure_as_dialog(&self, mtm: MainThreadMarker, modal: bool) {
+    /// interactive by presenting an undimmed sheet, except on tvOS, where sheets are unavailable
+    /// and it is presented like a modal one.
+    pub(crate) fn configure_as_dialog(&self, modal: bool) {
         self.ivars().is_dialog.set(true);
         self.setModalPresentationStyle(UIModalPresentationStyle::FormSheet);
 
-        if available!(ios = 13.0, tvos = 13.0, visionos = 1.0) {
-            // Swiping a dialog down only requests closing it, see
-            // `presentationControllerDidAttemptToDismiss:`.
-            self.setModalInPresentation(modal);
-        }
+        // Swiping a dialog down only requests closing it, see
+        // `presentationControllerDidAttemptToDismiss:`.
+        self.setModalInPresentation(modal);
 
         // Accessing `presentationController` creates it from `modalPresentationStyle`, which is
         // why it must be set first.
@@ -309,12 +298,11 @@ impl WinitViewController {
             unsafe { presentation_controller.setDelegate(Some(ProtocolObject::from_ref(self))) };
         }
 
-        if !modal
-            && available!(ios = 16.0, visionos = 1.0)
-            && let Some(sheet) = self.sheetPresentationController()
-        {
-            let large = UISheetPresentationControllerDetent::largeDetent(mtm).identifier();
-            sheet.setLargestUndimmedDetentIdentifier(Some(&large));
+        // Sheets are not available on tvOS.
+        #[cfg(not(target_os = "tvos"))]
+        if !modal && let Some(sheet) = self.sheetPresentationController() {
+            let large = unsafe { UISheetPresentationControllerDetentIdentifierLarge };
+            sheet.setLargestUndimmedDetentIdentifier(Some(large));
         }
     }
 
