@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,69 @@ use winit_core::window::{
 use crate::keycodes;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
+
+/// The theme of the last configuration, as encoded by `encode_theme`.
+static THEME: AtomicU8 = AtomicU8::new(0);
+
+fn encode_theme(theme: Option<Theme>) -> u8 {
+    match theme {
+        None => 0,
+        Some(Theme::Light) => 1,
+        Some(Theme::Dark) => 2,
+    }
+}
+
+fn cached_theme() -> Option<Theme> {
+    match THEME.load(Ordering::Relaxed) {
+        1 => Some(Theme::Light),
+        2 => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+jni::bind_java_type! {
+    Context => android.content.Context,
+    type_map = { Resources => android.content.res.Resources },
+    methods { fn get_resources() -> Resources },
+}
+
+jni::bind_java_type! {
+    Resources => android.content.res.Resources,
+    type_map = { Configuration => android.content.res.Configuration },
+    methods { fn get_configuration() -> Configuration },
+}
+
+jni::bind_java_type! {
+    Configuration => android.content.res.Configuration,
+    fields { ui_mode { sig = jint, get = ui_mode } },
+}
+
+/// The theme of the night mode in the activity's configuration.
+///
+/// Reads the activity's `Resources`: the `AConfiguration` that android-activity
+/// reloads from the activity's `AssetManager` keeps the night mode it was
+/// created with.
+fn read_theme(app: &AndroidApp) -> Option<Theme> {
+    let activity = app.activity_as_ptr().cast();
+    let ui_mode = jni::JavaVM::singleton()
+        .and_then(|vm| {
+            vm.attach_current_thread(|env| {
+                // SAFETY: `AndroidApp` holds a global reference to the activity;
+                // it is borrowed and not deleted.
+                let activity = unsafe { env.as_cast_raw::<Context>(&activity)? };
+                activity.get_resources(env)?.get_configuration(env)?.ui_mode(env)
+            })
+        })
+        .inspect_err(|error| warn!("Failed to read the night mode: {error}"))
+        .ok()?;
+
+    // `Configuration.UI_MODE_NIGHT_MASK`, `UI_MODE_NIGHT_NO` and `UI_MODE_NIGHT_YES`.
+    match ui_mode & 0x30 {
+        0x10 => Some(Theme::Light),
+        0x20 => Some(Theme::Dark),
+        _ => None,
+    }
+}
 
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
@@ -151,6 +214,8 @@ impl EventLoop {
 
         let redraw_flag = SharedFlag::new();
 
+        THEME.store(encode_theme(read_theme(android_app)), Ordering::Relaxed);
+
         Ok(Self {
             android_app: android_app.clone(),
             primary_pointer: None,
@@ -225,6 +290,15 @@ impl EventLoop {
                             scale_factor,
                         };
 
+                        app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                    }
+
+                    let theme = read_theme(&self.android_app);
+                    let old = THEME.swap(encode_theme(theme), Ordering::Relaxed);
+                    if old != encode_theme(theme)
+                        && let Some(theme) = theme
+                    {
+                        let event = event::WindowEvent::ThemeChanged(theme);
                         app.window_event(&self.window_target, GLOBAL_WINDOW, event);
                     }
                 },
@@ -812,7 +886,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
     }
 
     fn system_theme(&self) -> Option<Theme> {
-        None
+        cached_theme()
     }
 
     fn listen_device_events(&self, _allowed: DeviceEvents) {}
@@ -1125,7 +1199,7 @@ impl CoreWindow for Window {
     fn set_theme(&self, _theme: Option<Theme>) {}
 
     fn theme(&self) -> Option<Theme> {
-        None
+        cached_theme()
     }
 
     fn set_content_protected(&self, _protected: bool) {}
