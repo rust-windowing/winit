@@ -494,6 +494,10 @@ impl ApplicationHandler for Application {
                     self.handle_action_with_window(event_loop, window_id, action);
                 }
             },
+            WindowEvent::ContextMenuRequested { position, .. } => match position {
+                Some(position) => info!("Context menu requested at {position:?}"),
+                None => info!("Context menu requested for the focused item"),
+            },
             WindowEvent::PointerLeft { .. } => {
                 info!("Pointer left Window={window_id:?}");
                 window.cursor_left();

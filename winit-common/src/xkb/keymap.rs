@@ -564,7 +564,7 @@ pub fn keysym_to_key(keysym: u32) -> Key {
         keysyms::Insert => NamedKey::Insert,
         keysyms::Undo => NamedKey::Undo,
         keysyms::Redo => NamedKey::Redo,
-        keysyms::Menu => NamedKey::ContextMenu,
+        keysyms::Menu | keysyms::XF86_ContextMenu => NamedKey::ContextMenu,
         keysyms::Find => NamedKey::Find,
         keysyms::Cancel => NamedKey::Cancel,
         keysyms::Help => NamedKey::Help,

@@ -9,9 +9,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSDragOperation, NSDraggingSession, NSEvent, NSEventPhase,
-    NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSWindow,
+    NSApplication, NSCursor, NSDragOperation, NSDraggingSession, NSEvent, NSEventModifierFlags,
+    NSEventPhase, NSEventType, NSResponder, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSWindow,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{
@@ -600,6 +600,18 @@ define_class!(
                 event_time,
                 event,
                 is_synthetic: false,
+            });
+        }
+
+        // AppKit sends this action for keyboard and accessibility requests on macOS 15+.
+        #[unsafe(method(showContextMenuForSelection:))]
+        fn show_context_menu_for_selection(&self, _sender: Option<&AnyObject>) {
+            // https://developer.apple.com/documentation/appkit/nsstandardkeybindingresponding/showcontextmenuforselection(_:)
+            let _entered = debug_span!("showContextMenuForSelection:").entered();
+            self.queue_event(WindowEvent::ContextMenuRequested {
+                device_id: None,
+                event_time: None,
+                position: None,
             });
         }
 
@@ -1289,15 +1301,30 @@ impl WinitView {
                 ElementState::Released => self.ivars().next_click_is_activation.replace(false),
             };
 
+        let event_time = Some(EventTime(Duration::from_secs_f64(event.timestamp())));
         self.queue_event(WindowEvent::PointerButton {
             device_id: None,
-            event_time: Some(EventTime(Duration::from_secs_f64(event.timestamp()))),
+            event_time,
             primary: true,
             state: button_state,
             position,
             button: button.into(),
             is_macos_activation_click,
         });
+
+        // The built-in events for handling context menus via the mouse are meant for native context menus.
+        // It is simpler to manually dispatch an event.
+        let event_type = event.r#type();
+        if event_type == NSEventType::RightMouseDown
+            || (event_type == NSEventType::LeftMouseDown
+                && event.modifierFlags().contains(NSEventModifierFlags::Control))
+        {
+            self.queue_event(WindowEvent::ContextMenuRequested {
+                device_id: None,
+                event_time,
+                position: Some(position),
+            });
+        }
     }
 
     fn mouse_motion(&self, event: &NSEvent) {

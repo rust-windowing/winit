@@ -413,6 +413,40 @@ pub enum WindowEvent {
         is_macos_activation_click: bool,
     },
 
+    /// The user requested a context menu.
+    ///
+    /// This event is sent in addition to any corresponding pointer or keyboard events.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - Only available on **macOS**, **Wayland**, **Web**, **Windows**, and **X11**.
+    /// - **macOS:** A secondary click or Control-click requests a menu on button press. Keyboard
+    ///   and accessibility requests require macOS 15 or later and have no timestamp.
+    /// - **Wayland / X11:** Pressing the right mouse button, the Menu key, or Shift+F10 requests a
+    ///   menu. Key repeats do not trigger additional requests.
+    /// - **Web:** Sent when the canvas receives a [`contextmenu`] event, even if the browser's
+    ///   default menu is disabled. The order relative to pointer events depends on the browser.
+    ///   Firefox bypasses this event for Shift+right-click.
+    /// - **Windows:** A right-click requests a menu on button release.
+    ///
+    /// [`contextmenu`]: https://developer.mozilla.org/en-US/docs/Web/API/Element/contextmenu_event
+    ContextMenuRequested {
+        device_id: Option<DeviceId>,
+        event_time: Option<EventTime>,
+
+        /// The position of the request in physical pixels relative to the top-left corner of
+        /// the window's surface.
+        ///
+        /// For keyboard or accessibility requests this is [`None`]. Display the menu at the
+        /// current selection or focused item in that case.
+        ///
+        /// ## Platform-specific
+        ///
+        /// - **Web:** Some browsers report keyboard requests as pointer input and supply a
+        ///   position. The same CSS limitations apply as for [`WindowEvent::PointerMoved`].
+        position: Option<PhysicalPosition<f64>>,
+    },
+
     /// Multi-finger hold gesture on the touchpad or touchscreen without movement.
     ///
     /// The `phase` field indicates the lifecycle of the hold gesture:
@@ -606,6 +640,7 @@ impl WindowEvent {
             | WindowEvent::PointerLeft { event_time, .. }
             | WindowEvent::MouseWheel { event_time, .. }
             | WindowEvent::PointerButton { event_time, .. }
+            | WindowEvent::ContextMenuRequested { event_time, .. }
             | WindowEvent::HoldGesture { event_time, .. }
             | WindowEvent::PinchGesture { event_time, .. }
             | WindowEvent::PanGesture { event_time, .. }
@@ -1905,6 +1940,11 @@ mod tests {
                     force: Some(event::Force::Normalized(0.0)),
                 },
                 is_macos_activation_click: false,
+            });
+            with_window_event(ContextMenuRequested {
+                device_id: None,
+                event_time: None,
+                position: None,
             });
             with_window_event(PinchGesture {
                 device_id: None,

@@ -468,7 +468,13 @@ impl ActiveEventLoop {
         let runner = self.runner.clone();
         canvas.on_animation_frame(move || runner.request_redraw(window_id));
 
-        canvas.on_context_menu();
+        let runner = self.runner.clone();
+        canvas.on_context_menu(move |device_id, position, event_time| {
+            runner.send_event(Event::WindowEvent {
+                window_id,
+                event: WindowEvent::ContextMenuRequested { device_id, event_time, position },
+            });
+        });
     }
 
     pub(crate) fn set_poll_strategy(&self, strategy: PollStrategy) {

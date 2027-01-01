@@ -187,13 +187,15 @@ impl PointerHandler for WinitState {
                     } else {
                         ElementState::Released
                     };
+                    let event_time =
+                        Some(EventTime(self.timestamp_extender.extend_timestamp_millisecond(time)));
+                    let context_menu =
+                        state.is_pressed() && button == ButtonSource::Mouse(MouseButton::Right);
                     self.events_sink.push_window_event(
                         WindowEvent::PointerButton {
                             primary: true,
                             device_id: None,
-                            event_time: Some(EventTime(
-                                self.timestamp_extender.extend_timestamp_millisecond(time),
-                            )),
+                            event_time,
                             state,
                             position,
                             button,
@@ -201,6 +203,16 @@ impl PointerHandler for WinitState {
                         },
                         window_id,
                     );
+                    if context_menu {
+                        self.events_sink.push_window_event(
+                            WindowEvent::ContextMenuRequested {
+                                device_id: None,
+                                event_time,
+                                position: Some(position),
+                            },
+                            window_id,
+                        );
+                    }
                 },
                 PointerEventKind::Axis { horizontal, vertical, time, source } => {
                     // Get the current phase.

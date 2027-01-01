@@ -11,7 +11,7 @@ use sctk::reexports::client::protocol::wl_keyboard::{
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use tracing::warn;
-use winit_common::xkb::Context;
+use winit_common::xkb::{self, Context};
 use winit_core::event::{ElementState, EventTime, WindowEvent};
 use winit_core::keyboard::ModifiersState;
 
@@ -414,8 +414,15 @@ fn key_input(
 
     if let Some(mut key_context) = keyboard_state.xkb_context.key_context() {
         let event = key_context.process_key_event(keycode, state, repeat);
+        let context_menu = xkb::is_context_menu_key(&event, key_context.state.modifiers().into());
         let event =
             WindowEvent::KeyboardInput { device_id: None, event_time, event, is_synthetic: false };
         event_sink.push_window_event(event, window_id);
+        if context_menu {
+            event_sink.push_window_event(
+                WindowEvent::ContextMenuRequested { device_id: None, event_time, position: None },
+                window_id,
+            );
+        }
     }
 }
