@@ -62,6 +62,7 @@ changelog entry.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
 - On Android, implement `Window::theme`, `ActiveEventLoop::system_theme` and
   `WindowEvent::ThemeChanged`.
+- On Android 12+, implement `Window::set_theme` and `WindowAttributes::with_theme`.
 
 ### Changed
 

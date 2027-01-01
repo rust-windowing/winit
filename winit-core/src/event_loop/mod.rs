@@ -222,7 +222,10 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     /// ## Platform-specific
     ///
     /// - **iOS / Wayland / x11 / Orbital:** Unsupported.
-    /// - **Android:** The night mode of the activity's configuration.
+    /// - **Android:** The night mode of the activity's configuration, which includes a theme set
+    ///   with [`Window::set_theme`].
+    ///
+    /// [`Window::set_theme`]: crate::window::Window::set_theme
     fn system_theme(&self) -> Option<Theme>;
 
     /// Sets the [`ControlFlow`].

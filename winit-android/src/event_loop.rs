@@ -61,7 +61,16 @@ fn cached_theme() -> Option<Theme> {
 jni::bind_java_type! {
     Context => android.content.Context,
     type_map = { Resources => android.content.res.Resources },
-    methods { fn get_resources() -> Resources },
+    methods {
+        fn get_resources() -> Resources,
+        fn get_system_service(name: JString) -> JObject,
+    },
+    fields { static UI_MODE_SERVICE { sig = JString, get = ui_mode_service } },
+}
+
+jni::bind_java_type! {
+    UiModeManager => android.app.UiModeManager,
+    methods { fn set_application_night_mode(mode: jint) },
 }
 
 jni::bind_java_type! {
@@ -75,24 +84,57 @@ jni::bind_java_type! {
     fields { ui_mode { sig = jint, get = ui_mode } },
 }
 
+/// Calls `f` with the activity, on a thread attached to the VM.
+fn with_activity<T>(
+    app: &AndroidApp,
+    f: impl FnOnce(&mut jni::Env<'_>, &Context<'_>) -> jni::errors::Result<T>,
+) -> jni::errors::Result<T> {
+    let activity = app.activity_as_ptr().cast();
+    jni::JavaVM::singleton()?.attach_current_thread(|env| {
+        // SAFETY: `AndroidApp` holds a global reference to the activity;
+        // it is borrowed and not deleted.
+        let activity = unsafe { env.as_cast_raw::<Context>(&activity)? };
+        f(env, &activity)
+    })
+}
+
+/// Sets the app's night mode, which Android keeps across restarts.
+///
+/// Needs Android 12 (API level 31) for `UiModeManager.setApplicationNightMode`.
+fn set_night_mode(app: &AndroidApp, theme: Option<Theme>) {
+    if app.config().sdk_version() < 31 {
+        warn!("Setting the theme needs Android 12");
+        return;
+    }
+
+    // `UiModeManager.MODE_NIGHT_AUTO`, `MODE_NIGHT_NO` and `MODE_NIGHT_YES`.
+    let mode = match theme {
+        None => 0,
+        Some(Theme::Light) => 1,
+        Some(Theme::Dark) => 2,
+    };
+
+    let result = with_activity(app, |env, activity| {
+        let name = Context::ui_mode_service(env)?;
+        let service = activity.get_system_service(env, name)?;
+        env.cast_local::<UiModeManager>(service)?.set_application_night_mode(env, mode)
+    });
+    if let Err(error) = result {
+        warn!("Failed to set the night mode: {error}");
+    }
+}
+
 /// The theme of the night mode in the activity's configuration.
 ///
 /// Reads the activity's `Resources`: the `AConfiguration` that android-activity
 /// reloads from the activity's `AssetManager` keeps the night mode it was
 /// created with.
 fn read_theme(app: &AndroidApp) -> Option<Theme> {
-    let activity = app.activity_as_ptr().cast();
-    let ui_mode = jni::JavaVM::singleton()
-        .and_then(|vm| {
-            vm.attach_current_thread(|env| {
-                // SAFETY: `AndroidApp` holds a global reference to the activity;
-                // it is borrowed and not deleted.
-                let activity = unsafe { env.as_cast_raw::<Context>(&activity)? };
-                activity.get_resources(env)?.get_configuration(env)?.ui_mode(env)
-            })
-        })
-        .inspect_err(|error| warn!("Failed to read the night mode: {error}"))
-        .ok()?;
+    let ui_mode = with_activity(app, |env, activity| {
+        activity.get_resources(env)?.get_configuration(env)?.ui_mode(env)
+    })
+    .inspect_err(|error| warn!("Failed to read the night mode: {error}"))
+    .ok()?;
 
     // `Configuration.UI_MODE_NIGHT_MASK`, `UI_MODE_NIGHT_NO` and `UI_MODE_NIGHT_YES`.
     match ui_mode & 0x30 {
@@ -955,6 +997,10 @@ impl Window {
             _ => panic!("Unknown WindowType"),
         }
 
+        if let Some(theme) = window_attrs.preferred_theme {
+            set_night_mode(&el.app, Some(theme));
+        }
+
         // FIXME this ignores the rest of the requested window attributes
 
         Ok(Self {
@@ -1196,7 +1242,9 @@ impl CoreWindow for Window {
         Err(NotSupportedError::new("set_cursor_hittest is not supported").into())
     }
 
-    fn set_theme(&self, _theme: Option<Theme>) {}
+    fn set_theme(&self, theme: Option<Theme>) {
+        set_night_mode(&self.app, theme);
+    }
 
     fn theme(&self) -> Option<Theme> {
         cached_theme()
