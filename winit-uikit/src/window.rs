@@ -202,8 +202,8 @@ impl Inner {
     }
 
     pub fn request_redraw(&self) {
+        let mtm = MainThreadMarker::new().unwrap();
         if self.gl_or_metal_backed {
-            let mtm = MainThreadMarker::new().unwrap();
             // `setNeedsDisplay` does nothing on UIViews which are directly backed by CAEAGLLayer or
             // CAMetalLayer. Ordinarily the OS sets up a bunch of UIKit state before
             // calling drawRect: on a UIView, but when using raw or gl/metal for drawing
@@ -215,7 +215,7 @@ impl Inner {
             // https://developer.apple.com/documentation/uikit/uiview/1622437-setneedsdisplay?language=objc
             app_state::queue_gl_or_metal_redraw(mtm, self.view.id());
         } else {
-            self.view.setNeedsDisplay();
+            app_state::queue_redraw(mtm, &self.view);
         }
     }
 
