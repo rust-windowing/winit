@@ -1044,10 +1044,10 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS:** Supports [`SafeAreaRegions::SYSTEM`] and [`SafeAreaRegions::KEYBOARD`].
+    /// - **Android / iOS:** Supports [`SafeAreaRegions::SYSTEM`] and [`SafeAreaRegions::KEYBOARD`].
     /// - **macOS / Web:** Supports [`SafeAreaRegions::SYSTEM`]; [`SafeAreaRegions::KEYBOARD`]
     ///   returns `(0, 0, 0, 0)`.
-    /// - **Android / Orbital / Wayland / Windows / X11:** Unimplemented, returns `(0, 0, 0, 0)`.
+    /// - **Orbital / Wayland / Windows / X11:** Unimplemented, returns `(0, 0, 0, 0)`.
     ///
     /// ## Example
     ///

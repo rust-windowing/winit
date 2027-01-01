@@ -74,7 +74,11 @@
 
 mod event_loop;
 mod keycodes;
+mod safe_area;
 
+use std::sync::OnceLock;
+
+use jni::{Env, bind_java_type};
 use winit_core::event_loop::ActiveEventLoop as CoreActiveEventLoop;
 use winit_core::window::Window as CoreWindow;
 
@@ -83,6 +87,21 @@ pub use crate::event_loop::{
     ActiveEventLoop, EventLoop, EventLoopProxy, PlatformSpecificEventLoopAttributes,
     PlatformSpecificWindowAttributes, Window,
 };
+
+pub(crate) fn sdk_int(env: &mut Env<'_>) -> i32 {
+    static SDK_INT: OnceLock<i32> = OnceLock::new();
+    *SDK_INT.get_or_init(|| {
+        bind_java_type! {
+            BuildVersion => "android.os.Build$VERSION",
+            fields {
+                #[allow(non_snake_case)]
+                static SDK_INT: i32,
+            }
+        }
+
+        BuildVersion::SDK_INT(env).expect("failed to read Build.VERSION.SDK_INT")
+    })
+}
 
 /// Additional methods on [`EventLoop`] that are specific to Android.
 pub trait EventLoopExtAndroid {
