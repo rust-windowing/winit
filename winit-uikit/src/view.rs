@@ -21,7 +21,7 @@ use winit_core::event::{
     TouchPhase, WindowEvent,
 };
 use winit_core::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
-use winit_core::window::WindowId;
+use winit_core::window::{SafeAreaRegions, WindowId};
 
 use super::app_state::{self, EventWrapper};
 
@@ -129,7 +129,12 @@ define_class!(
         #[unsafe(method(safeAreaInsetsDidChange))]
         fn safe_area_changed(&self) {
             let _entered = debug_span!("safeAreaInsetsDidChange").entered();
-            debug!("safeAreaInsetsDidChange was called, requesting redraw");
+            debug!("safeAreaInsetsDidChange was called");
+            let mtm = MainThreadMarker::new().unwrap();
+            app_state::handle_nonuser_event(mtm, EventWrapper::Window {
+                window_id: self.id(),
+                event: WindowEvent::SafeAreaChanged(SafeAreaRegions::SYSTEM),
+            });
             // When the safe area changes we want to make sure to emit a redraw event
             self.setNeedsDisplay();
         }

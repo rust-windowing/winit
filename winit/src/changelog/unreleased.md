@@ -63,6 +63,7 @@ changelog entry.
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
 - Add `SafeAreaRegions`, which selects the obstructions included in `Window::safe_area`.
+- Add `WindowEvent::SafeAreaChanged`, implemented on iOS.
 - On iOS, add support for the on-screen keyboard in `Window::safe_area`, through
   `SafeAreaRegions::KEYBOARD`.
 

@@ -23,7 +23,7 @@ use objc2_ui_kit::{
 };
 use tracing::{debug_span, trace_span};
 use winit_core::event::WindowEvent;
-use winit_core::window::WindowId;
+use winit_core::window::{SafeAreaRegions, WindowId};
 
 use crate::app_state::{self, EventWrapper};
 use crate::view::WinitView;
@@ -350,6 +350,12 @@ impl WinitViewController {
     fn set_keyboard_inset(&self, inset: CGFloat) {
         if self.ivars().keyboard_inset.replace(inset) == inset {
             return;
+        }
+        if let Some(window_id) = winit_id(self) {
+            app_state::handle_nonuser_event(MainThreadMarker::from(self), EventWrapper::Window {
+                window_id,
+                event: WindowEvent::SafeAreaChanged(SafeAreaRegions::KEYBOARD),
+            });
         }
         if let Some(view) = self.viewIfLoaded() {
             view.setNeedsDisplay();

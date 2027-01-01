@@ -1862,7 +1862,9 @@ pub enum UserAttentionType {
 bitflags::bitflags! {
     /// Regions that can obscure a window's surface and contribute to its safe area.
     ///
-    /// Used with [`Window::safe_area`].
+    /// Used with [`Window::safe_area`] and [`WindowEvent::SafeAreaChanged`].
+    ///
+    /// [`WindowEvent::SafeAreaChanged`]: crate::event::WindowEvent::SafeAreaChanged
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
     pub struct SafeAreaRegions: u32 {
