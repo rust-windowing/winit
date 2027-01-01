@@ -1509,7 +1509,12 @@ impl UnownedWindow {
 
     #[inline]
     pub fn is_visible(&self) -> Option<bool> {
-        Some(self.shared_state_lock().visibility == Visibility::Yes)
+        match self.shared_state_lock().visibility {
+            Visibility::No => Some(false),
+            Visibility::Yes => Some(true),
+            // The `VisibilityNotify` has not been handled yet, or never arrives.
+            Visibility::YesWait => None,
+        }
     }
 
     pub(crate) fn frame_extents(&self) -> Result<util::FrameExtentsHeuristic, X11Error> {
