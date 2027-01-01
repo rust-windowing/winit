@@ -43,7 +43,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use winit_core::keyboard::{Key, KeyCode, ModifiersState, NamedKey, NativeKey, PhysicalKey};
 
 use crate::keyboard::scancode_to_physicalkey;
-use crate::util::{loword, primarylangid};
+use crate::util::{WIN10_BUILD_VERSION, loword, primarylangid};
+
+/// Bit 2 of the `wFlags` parameter of `ToUnicodeEx`: don't change the keyboard state.
+///
+/// Requires Windows 10, version 1607 or newer.
+const TO_UNICODE_KEEP_STATE: u32 = 1 << 2;
 
 pub(crate) static LAYOUT_CACHE: LazyLock<Mutex<LayoutCache>> =
     LazyLock::new(|| Mutex::new(LayoutCache::default()));
@@ -283,6 +288,17 @@ impl LayoutCache {
     }
 
     fn prepare_layout(locale_id: u64) -> Layout {
+        // Windows 10, version 1607
+        let can_keep_state = WIN10_BUILD_VERSION.is_some_and(|version| version >= 14393);
+        let type_space = || {
+            let vk = VK_SPACE as u32;
+            let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, locale_id as HKL) };
+            Self::to_unicode_string(&[0; 256], vk, scancode, locale_id, false)
+        };
+        without_pending_dead_key(type_space, || Self::build_layout(locale_id, can_keep_state))
+    }
+
+    fn build_layout(locale_id: u64, keep_state: bool) -> Layout {
         let mut layout = Layout {
             hkl: locale_id,
             numlock_on_keys: Default::default(),
@@ -338,7 +354,7 @@ impl LayoutCache {
         for vk in NUMPAD_VKEYS.iter() {
             let vk = (*vk) as u32;
             let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, locale_id as HKL) };
-            let unicode = Self::to_unicode_string(&key_state, vk, scancode, locale_id);
+            let unicode = Self::to_unicode_string(&key_state, vk, scancode, locale_id, keep_state);
             if let ToUnicodeResult::Str(s) = unicode {
                 layout.numlock_on_keys.insert(vk as VIRTUAL_KEY, Key::Character(SmolStr::new(s)));
             }
@@ -383,7 +399,8 @@ impl LayoutCache {
                     },
                 }
 
-                let unicode = Self::to_unicode_string(&key_state, vk, scancode, locale_id);
+                let unicode =
+                    Self::to_unicode_string(&key_state, vk, scancode, locale_id, keep_state);
                 let key = match unicode {
                     ToUnicodeResult::Str(str) => Key::Character(SmolStr::new(str)),
                     ToUnicodeResult::Dead(dead_char) => Key::Dead(dead_char),
@@ -443,48 +460,82 @@ impl LayoutCache {
         vkey: u32,
         scancode: u32,
         locale_id: u64,
+        keep_state: bool,
     ) -> ToUnicodeResult {
-        unsafe {
-            let mut label_wide = [0u16; 8];
-            let mut wide_len = ToUnicodeEx(
+        key_to_unicode(keep_state, |flags, buffer| unsafe {
+            ToUnicodeEx(
                 vkey,
                 scancode,
-                (&key_state[0]) as *const _,
-                (&mut label_wide[0]) as *mut _,
-                label_wide.len() as i32,
-                0,
+                key_state.as_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+                flags,
                 locale_id as HKL,
-            );
-            if wide_len < 0 {
-                // If it's dead, we run `ToUnicode` again to consume the dead-key
-                wide_len = ToUnicodeEx(
-                    vkey,
-                    scancode,
-                    (&key_state[0]) as *const _,
-                    (&mut label_wide[0]) as *mut _,
-                    label_wide.len() as i32,
-                    0,
-                    locale_id as HKL,
-                );
-                if wide_len > 0 {
-                    let os_string = OsString::from_wide(&label_wide[0..wide_len as usize]);
-                    if let Ok(label_str) = os_string.into_string()
-                        && let Some(ch) = label_str.chars().next()
-                    {
-                        return ToUnicodeResult::Dead(Some(ch));
-                    }
-                }
-                return ToUnicodeResult::Dead(None);
-            }
-            if wide_len > 0 {
-                let os_string = OsString::from_wide(&label_wide[0..wide_len as usize]);
-                if let Ok(label_str) = os_string.into_string() {
-                    return ToUnicodeResult::Str(label_str);
-                }
+            )
+        })
+    }
+}
+
+/// Calls `build`, which looks up keys, while no dead key is pending.
+///
+/// Lookups that keep the keyboard state don't consume a dead key that the user typed, so it would
+/// be combined with every following key. `type_space` looks up the space bar and does consume it.
+fn without_pending_dead_key<T>(
+    mut type_space: impl FnMut() -> ToUnicodeResult,
+    mut build: impl FnMut() -> T,
+) -> T {
+    const MAX_BUILDS: usize = 3;
+    let mut builds = 0;
+    loop {
+        // The first space consumes a pending dead key, so the second one is typed on its own. It
+        // isn't ' ' on every layout, for example not on Khmer.
+        type_space();
+        let space = type_space();
+        let result = build();
+        builds += 1;
+        // If the space is different now, a dead key was typed in the meantime, so start again.
+        if type_space() == space || builds == MAX_BUILDS {
+            return result;
+        }
+    }
+}
+
+/// Translates a key using `to_unicode`, which calls `ToUnicodeEx` with the given flags and buffer.
+///
+/// With `keep_state`, this never changes which dead key is pending. Without it, which is the only
+/// option before Windows 10, version 1607, a dead key is pending until the second call consumes it.
+fn key_to_unicode(
+    keep_state: bool,
+    mut to_unicode: impl FnMut(u32, &mut [u16; 8]) -> i32,
+) -> ToUnicodeResult {
+    let mut label_wide = [0u16; 8];
+    let flags = if keep_state { TO_UNICODE_KEEP_STATE } else { 0 };
+    let mut wide_len = to_unicode(flags, &mut label_wide);
+    if wide_len < 0 {
+        wide_len = if keep_state {
+            // The accent is already in the buffer, if the layout has one for this key
+            (label_wide[0] != 0) as i32
+        } else {
+            // If it's dead, we run `ToUnicode` again to consume the dead-key
+            to_unicode(flags, &mut label_wide)
+        };
+        if wide_len > 0 {
+            let os_string = OsString::from_wide(&label_wide[0..wide_len as usize]);
+            if let Ok(label_str) = os_string.into_string()
+                && let Some(ch) = label_str.chars().next()
+            {
+                return ToUnicodeResult::Dead(Some(ch));
             }
         }
-        ToUnicodeResult::None
+        return ToUnicodeResult::Dead(None);
     }
+    if wide_len > 0 {
+        let os_string = OsString::from_wide(&label_wide[0..wide_len as usize]);
+        if let Ok(label_str) = os_string.into_string() {
+            return ToUnicodeResult::Str(label_str);
+        }
+    }
+    ToUnicodeResult::None
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -979,5 +1030,64 @@ fn vkey_to_non_char_key(
         VK_PA1 => Key::Unidentified(native_code),
         VK_OEM_CLEAR => Key::Named(NamedKey::Clear),
         _ => Key::Unidentified(native_code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn dead_key_lookup_keeps_state() {
+        let mut calls = Vec::new();
+        let result = key_to_unicode(true, |flags, buffer| {
+            calls.push(flags);
+            buffer[0] = '^' as u16;
+            -1
+        });
+        assert_eq!(result, ToUnicodeResult::Dead(Some('^')));
+        assert_eq!(calls, [1 << 2]);
+    }
+
+    #[test]
+    fn dead_key_lookup_on_old_windows() {
+        let mut calls = Vec::new();
+        let result = key_to_unicode(false, |flags, buffer| {
+            calls.push(flags);
+            buffer[0] = '^' as u16;
+            if calls.len() == 1 { -1 } else { 1 }
+        });
+        assert_eq!(result, ToUnicodeResult::Dead(Some('^')));
+        assert_eq!(calls, [0, 0]);
+    }
+
+    #[test]
+    fn dead_key_without_accent() {
+        assert_eq!(key_to_unicode(true, |_, _| -1), ToUnicodeResult::Dead(None));
+    }
+
+    #[test]
+    fn pending_dead_key_is_not_combined() {
+        // A dead key is already pending, and the user types another one right before this call.
+        for typed_before in 0..4 {
+            let pending = Cell::new(true);
+            let calls = Cell::new(0);
+            let next_call = || {
+                pending.set(pending.get() || calls.get() == typed_before);
+                calls.set(calls.get() + 1);
+            };
+            let type_space = || {
+                next_call();
+                ToUnicodeResult::Str(if pending.replace(false) { "^" } else { " " }.into())
+            };
+            let build = || {
+                next_call();
+                pending.get()
+            };
+            let is_combined = without_pending_dead_key(type_space, build);
+            assert!(!is_combined, "typed before call {typed_before}");
+        }
     }
 }
