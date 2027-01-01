@@ -18,8 +18,8 @@ use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, Requ
 use winit_core::event_loop::AsyncRequestSerial;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
     WindowLevel,
 };
 
@@ -431,8 +431,8 @@ impl CoreWindow for Window {
         self.common.outer_size()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
-        self.common.safe_area()
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        self.common.safe_area(regions)
     }
 
     fn set_min_surface_size(&self, min_size: Option<Size>) {

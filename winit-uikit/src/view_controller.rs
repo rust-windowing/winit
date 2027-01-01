@@ -2,14 +2,24 @@ use std::cell::Cell;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, define_class, msg_send};
-use objc2_foundation::{NSObject, NSObjectProtocol};
 #[cfg(not(target_os = "tvos"))]
-use objc2_ui_kit::UISheetPresentationControllerDetentIdentifierLarge;
+use objc2::sel;
+use objc2::{DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2_core_foundation::CGFloat;
+#[cfg(not(target_os = "tvos"))]
+use objc2_core_foundation::CGRect;
+#[cfg(not(target_os = "tvos"))]
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSValue};
+use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
     UIAdaptivePresentationControllerDelegate, UIDevice, UIInterfaceOrientationMask,
     UIModalPresentationStyle, UIPresentationController, UIRectEdge, UIResponder, UIStatusBarStyle,
     UIUserInterfaceIdiom, UIView, UIViewController,
+};
+#[cfg(not(target_os = "tvos"))]
+use objc2_ui_kit::{
+    UICoordinateSpace, UIKeyboardDidChangeFrameNotification, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UISheetPresentationControllerDetentIdentifierLarge,
 };
 use tracing::{debug_span, trace_span};
 use winit_core::event::WindowEvent;
@@ -25,6 +35,8 @@ pub struct ViewControllerState {
     prefers_home_indicator_auto_hidden: Cell<bool>,
     supported_orientations: Cell<UIInterfaceOrientationMask>,
     preferred_screen_edges_deferring_system_gestures: Cell<UIRectEdge>,
+    /// How far the on-screen keyboard extends over the bottom of the view, in logical points.
+    keyboard_inset: Cell<CGFloat>,
     /// Whether this view controller backs a [`WindowType::Dialog`], i.e. is presented on its
     /// parent's view controller instead of being the root of its own `UIWindow`.
     ///
@@ -125,7 +137,13 @@ define_class!(
         fn view_did_disappear(&self, animated: bool) {
             let _entered = debug_span!("viewDidDisappear:").entered();
             let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
-            if !self.ivars().is_dialog.get() || self.ivars().hiding.replace(false) {
+            if !self.ivars().is_dialog.get() {
+                return;
+            }
+            // Keyboard notifications are ignored while the dialog isn't in a window, so the inset
+            // would otherwise be stale when it is shown again.
+            self.set_keyboard_inset(0.0);
+            if self.ivars().hiding.replace(false) {
                 return;
             }
             // The dialog was dismissed without the application hiding it: either it was dropped,
@@ -138,6 +156,15 @@ define_class!(
                     MainThreadMarker::from(self),
                     EventWrapper::Window { window_id: id, event: WindowEvent::Destroyed },
                 );
+            }
+        }
+
+        #[cfg(not(target_os = "tvos"))]
+        #[unsafe(method(keyboardFrameChanged:))]
+        fn keyboard_frame_changed(&self, notification: &NSNotification) {
+            let _entered = debug_span!("keyboardFrameChanged:").entered();
+            if let Some(inset) = self.keyboard_inset_from_notification(notification) {
+                self.set_keyboard_inset(inset);
             }
         }
     }
@@ -252,6 +279,7 @@ impl WinitViewController {
             prefers_home_indicator_auto_hidden: Cell::new(false),
             supported_orientations: Cell::new(UIInterfaceOrientationMask::All),
             preferred_screen_edges_deferring_system_gestures: Cell::new(UIRectEdge::empty()),
+            keyboard_inset: Cell::new(0.0),
             is_dialog: Cell::new(false),
             hiding: Cell::new(false),
         });
@@ -271,7 +299,61 @@ impl WinitViewController {
 
         this.setView(Some(view));
 
+        // The "did" notification is also needed because a dialog may move to make room for the
+        // keyboard after the "will" one. Observers are unregistered automatically when deallocated.
+        #[cfg(not(target_os = "tvos"))]
+        for name in
+            // SAFETY: These are constants provided by UIKit.
+            unsafe {
+                [UIKeyboardWillChangeFrameNotification, UIKeyboardDidChangeFrameNotification]
+            }
+        {
+            // SAFETY: The observer implements `keyboardFrameChanged:`, which takes the notification
+            // as its only argument. There is no sender filter that could have the wrong type.
+            unsafe {
+                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &this,
+                    sel!(keyboardFrameChanged:),
+                    Some(name),
+                    None,
+                );
+            }
+        }
+
         this
+    }
+
+    pub(crate) fn keyboard_inset(&self) -> CGFloat {
+        self.ivars().keyboard_inset.get()
+    }
+
+    /// Returns `None` if the view isn't in a window.
+    #[cfg(not(target_os = "tvos"))]
+    fn keyboard_inset_from_notification(&self, notification: &NSNotification) -> Option<CGFloat> {
+        let view = self.viewIfLoaded()?;
+        let screen = view.window()?.screen();
+        // SAFETY: This is a constant provided by UIKit.
+        let frame_key = unsafe { UIKeyboardFrameEndUserInfoKey };
+        let frame = notification
+            .userInfo()?
+            .objectForKey(frame_key)?
+            .downcast::<NSValue>()
+            .ok()?
+            .get_rect()?;
+        // The frame is in screen coordinates.
+        let coordinate_space = screen.coordinateSpace();
+        let frame = view.convertRect_fromCoordinateSpace(frame, &coordinate_space);
+        let screen = view.convertRect_fromCoordinateSpace(screen.bounds(), &coordinate_space);
+        Some(keyboard_inset(view.bounds(), frame, screen))
+    }
+
+    fn set_keyboard_inset(&self, inset: CGFloat) {
+        if self.ivars().keyboard_inset.replace(inset) == inset {
+            return;
+        }
+        if let Some(view) = self.viewIfLoaded() {
+            view.setNeedsDisplay();
+        }
     }
 }
 
@@ -313,5 +395,67 @@ impl WinitViewController {
     /// Marks the next dismissal of this dialog as hiding it rather than destroying it.
     pub(crate) fn set_hiding(&self, hiding: bool) {
         self.ivars().hiding.set(hiding);
+    }
+}
+
+/// How far `keyboard` extends over the bottom of `view`. All rectangles use the same coordinate
+/// space.
+///
+/// This is zero for floating and undocked keyboards, which don't reach the bottom of the screen.
+/// They can still cover the bottom of a view that ends above it, such as a dialog.
+#[cfg(not(target_os = "tvos"))]
+fn keyboard_inset(view: CGRect, keyboard: CGRect, screen: CGRect) -> CGFloat {
+    let overlaps = keyboard.min().x < view.max().x && keyboard.max().x > view.min().x;
+    // Allow for rounding errors from the coordinate conversion.
+    let docked = keyboard.max().y >= screen.max().y - 1.0;
+    if overlaps && docked {
+        (view.max().y - keyboard.min().y).clamp(0.0, view.size.height)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(all(test, not(target_os = "tvos")))]
+mod tests {
+    use objc2_core_foundation::{CGPoint, CGSize};
+
+    use super::*;
+
+    fn rect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
+        CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+    }
+
+    /// The view fills the screen.
+    fn fullscreen_inset(keyboard: CGRect) -> CGFloat {
+        let screen = rect(0.0, 0.0, 400.0, 800.0);
+        keyboard_inset(screen, keyboard, screen)
+    }
+
+    /// The view is surrounded by 100 points of the screen on each side.
+    fn dialog_inset(keyboard: CGRect) -> CGFloat {
+        let screen = rect(-100.0, -100.0, 600.0, 1000.0);
+        keyboard_inset(rect(0.0, 0.0, 400.0, 800.0), keyboard, screen)
+    }
+
+    #[test]
+    fn docked_keyboard() {
+        assert_eq!(fullscreen_inset(rect(0.0, 500.0, 400.0, 300.0)), 300.0);
+        assert_eq!(dialog_inset(rect(-100.0, 600.0, 600.0, 300.0)), 200.0);
+        // The keyboard covers the whole view.
+        assert_eq!(dialog_inset(rect(-100.0, -50.0, 600.0, 950.0)), 800.0);
+    }
+
+    #[test]
+    fn keyboard_without_inset() {
+        // Offscreen.
+        assert_eq!(fullscreen_inset(rect(0.0, 800.0, 400.0, 300.0)), 0.0);
+        // Below the view.
+        assert_eq!(dialog_inset(rect(-100.0, 850.0, 600.0, 50.0)), 0.0);
+        // Floating.
+        assert_eq!(fullscreen_inset(rect(50.0, 400.0, 300.0, 200.0)), 0.0);
+        // Floating over the bottom edge of the view.
+        assert_eq!(dialog_inset(rect(50.0, 700.0, 300.0, 150.0)), 0.0);
+        // Beside the view.
+        assert_eq!(fullscreen_inset(rect(400.0, 500.0, 400.0, 300.0)), 0.0);
     }
 }

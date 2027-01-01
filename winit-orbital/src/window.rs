@@ -7,7 +7,7 @@ use redox_event::EventFlags;
 use winit_core::cursor::Cursor;
 use winit_core::error::{CreateWindowError, NotSupportedError, RequestError};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
-use winit_core::window::{self, Window as CoreWindow, WindowId};
+use winit_core::window::{self, SafeAreaRegions, Window as CoreWindow, WindowId};
 
 use crate::event_loop::{ActiveEventLoop, EventLoopProxy, EventSource};
 use crate::{RedoxSocket, WindowProperties};
@@ -254,7 +254,7 @@ impl CoreWindow for Window {
         self.surface_size()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
+    fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 

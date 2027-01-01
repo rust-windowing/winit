@@ -57,9 +57,9 @@ use winit_core::event::{SurfaceSizeWriter, WindowEvent};
 use winit_core::icon::Icon;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle, MonitorHandleProvider};
 use winit_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowPositioner,
-    WindowType,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, WindowAttributes, WindowButtons, WindowId, WindowLevel,
+    WindowPositioner, WindowType,
 };
 
 use super::app_state::AppState;
@@ -1494,7 +1494,10 @@ impl WindowDelegate {
         logical.to_physical(self.scale_factor())
     }
 
-    pub fn safe_area(&self) -> PhysicalInsets<u32> {
+    pub fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        if !regions.contains(SafeAreaRegions::SYSTEM) {
+            return PhysicalInsets::new(0, 0, 0, 0);
+        }
         // Only available on macOS 11.0
         let insets = if self.view().respondsToSelector(sel!(safeAreaInsets)) {
             // Includes NSWindowStyleMask::FullSizeContentView by default, and the notch because

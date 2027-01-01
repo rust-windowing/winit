@@ -62,6 +62,9 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- Add `SafeAreaRegions`, which selects the obstructions included in `Window::safe_area`.
+- On iOS, add support for the on-screen keyboard in `Window::safe_area`, through
+  `SafeAreaRegions::KEYBOARD`.
 
 ### Changed
 
@@ -75,6 +78,8 @@ changelog entry.
   intermediate samples that the platform coalesced into the event, ordered from oldest to newest.
   It doesn't include the event's own sample. It is filled on Android, iOS and Web, and is empty on
   other platforms.
+- `Window::safe_area` now takes a `SafeAreaRegions` argument. Pass `SafeAreaRegions::SYSTEM` to keep
+  the previous behavior.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
 

@@ -23,8 +23,8 @@ use winit_core::event::WindowEvent;
 use winit_core::icon::Icon;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
     WindowLevel, WindowType,
 };
 
@@ -313,9 +313,15 @@ impl Inner {
         Some(self.surface_size())
     }
 
-    pub fn safe_area(&self) -> PhysicalInsets<u32> {
-        let insets = self.view.safeAreaInsets();
-        let insets = LogicalInsets::new(insets.top, insets.left, insets.bottom, insets.right);
+    pub fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        let mut insets = LogicalInsets::new(0.0, 0.0, 0.0, 0.0);
+        if regions.contains(SafeAreaRegions::SYSTEM) {
+            let system = self.view.safeAreaInsets();
+            insets = LogicalInsets::new(system.top, system.left, system.bottom, system.right);
+        }
+        if regions.contains(SafeAreaRegions::KEYBOARD) {
+            insets.bottom = insets.bottom.max(self.view_controller.keyboard_inset());
+        }
         insets.to_physical(self.scale_factor())
     }
 
@@ -833,8 +839,8 @@ impl CoreWindow for Window {
         self.maybe_wait_on_main(|delegate| delegate.outer_size())
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
-        self.maybe_wait_on_main(|delegate| delegate.safe_area())
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        self.maybe_wait_on_main(|delegate| delegate.safe_area(regions))
     }
 
     fn set_min_surface_size(&self, min_size: Option<Size>) {

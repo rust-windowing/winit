@@ -14,8 +14,9 @@ use winit_core::error::{CreateWindowError, RequestError};
 use winit_core::icon::Icon;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
-    ImeCapabilities, ImeRequest, ImeRequestError, Theme, UserAttentionType, Window as CoreWindow,
-    WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowPositioner, WindowType,
+    ImeCapabilities, ImeRequest, ImeRequestError, SafeAreaRegions, Theme, UserAttentionType,
+    Window as CoreWindow, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowPositioner,
+    WindowType,
 };
 
 use super::event_loop::ActiveEventLoop;
@@ -161,8 +162,8 @@ impl CoreWindow for Window {
         self.maybe_wait_on_main(|delegate| delegate.outer_size())
     }
 
-    fn safe_area(&self) -> dpi::PhysicalInsets<u32> {
-        self.maybe_wait_on_main(|delegate| delegate.safe_area())
+    fn safe_area(&self, regions: SafeAreaRegions) -> dpi::PhysicalInsets<u32> {
+        self.maybe_wait_on_main(|delegate| delegate.safe_area(regions))
     }
 
     fn set_min_surface_size(&self, min_size: Option<Size>) {

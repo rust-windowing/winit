@@ -21,8 +21,8 @@ use winit_core::monitor::{
 };
 use winit_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest as CoreImeRequest, ImeRequestError,
-    ResizeDirection, Theme, UserAttentionType, Window as CoreWindow, WindowAttributes,
-    WindowButtons, WindowId, WindowLevel,
+    ResizeDirection, SafeAreaRegions, Theme, UserAttentionType, Window as CoreWindow,
+    WindowAttributes, WindowButtons, WindowId, WindowLevel,
 };
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
@@ -130,8 +130,8 @@ impl CoreWindow for Window {
         self.0.outer_size()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
-        self.0.safe_area()
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        self.0.safe_area(regions)
     }
 
     fn set_min_surface_size(&self, min_size: Option<Size>) {
@@ -1596,7 +1596,7 @@ impl UnownedWindow {
         extents.surface_size_to_outer(width, height).into()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
+    fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 

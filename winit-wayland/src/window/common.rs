@@ -12,8 +12,8 @@ use winit_core::error::RequestError;
 use winit_core::event::{Ime, WindowEvent};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, WindowId, WindowLevel,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, WindowId, WindowLevel,
 };
 
 use crate::window::Handles;
@@ -85,7 +85,7 @@ impl WindowCommon {
         s.outer_size_physical()
     }
 
-    pub(crate) fn safe_area(&self) -> PhysicalInsets<u32> {
+    pub(crate) fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 

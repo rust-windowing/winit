@@ -12,7 +12,7 @@ use winit_core::error::{CreateWindowError, NotSupportedError, RequestError};
 use winit_core::icon::Icon;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoremMonitorHandle};
 use winit_core::window::{
-    CursorGrabMode, ImeRequestError, ResizeDirection, Theme, UserAttentionType,
+    CursorGrabMode, ImeRequestError, ResizeDirection, SafeAreaRegions, Theme, UserAttentionType,
     Window as RootWindow, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowType,
 };
 
@@ -175,7 +175,10 @@ impl RootWindow for Window {
         self.surface_size()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        if !regions.contains(SafeAreaRegions::SYSTEM) {
+            return PhysicalInsets::new(0, 0, 0, 0);
+        }
         self.inner.queue(|inner| {
             let (safe_start_pos, safe_size) = inner.safe_area.get();
             let safe_end_pos = LogicalPosition::new(
