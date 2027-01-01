@@ -117,7 +117,35 @@ pub struct EventLoop {
     primary_pointer: Option<FingerId>,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    // When the current key burst began.
+    key_burst: Option<Instant>,
+    // Until when a pending redraw waits for the next key of the burst.
+    redraw_hold: Option<Instant>,
+    // How long the last redraw took.
+    frame_time: Duration,
+    // When the last key reached the event loop.
+    last_key: Option<Instant>,
 }
+
+/// How long a redraw waits for the next key of a burst. Android sends a
+/// window its next key only once the last one is handled: drawing between
+/// keys limits a burst to one key per frame, and the input dispatcher drops
+/// keys still queued after 10 seconds.
+const KEY_WAIT: Duration = Duration::from_millis(8);
+
+/// How long a redraw waits for a key to come back from the input method,
+/// which may also keep it.
+const IME_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a key burst may hold back a redraw.
+const KEY_BURST: Duration = Duration::from_millis(100);
+
+/// The longest frame the waits scale with, once keys come within a frame
+/// of each other: a quarter of a frame between keys, a whole frame per burst.
+const MAX_FRAME: Duration = Duration::from_millis(500);
+
+/// GameActivity's Java side finishes keys before the event loop sees them.
+const HOLDS_REDRAW: bool = cfg!(feature = "native-activity");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PlatformSpecificEventLoopAttributes {
@@ -168,6 +196,10 @@ impl EventLoop {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            key_burst: None,
+            redraw_hold: None,
+            frame_time: Duration::ZERO,
+            last_key: None,
         })
     }
 
@@ -274,18 +306,36 @@ impl EventLoop {
         let android_app = self.android_app.clone();
 
         // Process input events
+        // Whether the last key went to the input method, if a key came.
+        let mut key_in_ime = None;
+
         match android_app.input_events_iter() {
             Ok(mut input_iter) => loop {
-                let read_event =
-                    input_iter.next(|event| self.handle_input_event(&android_app, event, app));
+                // A key pre-dispatched to the input method skips the callback.
+                let mut in_ime = true;
+                let read_event = input_iter.next(|event| {
+                    in_ime = false;
+                    if let InputEvent::KeyEvent(_) = event {
+                        key_in_ime = Some(false);
+                    }
+                    self.handle_input_event(&android_app, event, app)
+                });
 
                 if !read_event {
                     break;
+                }
+
+                if in_ime {
+                    key_in_ime = Some(true);
                 }
             },
             Err(err) => {
                 tracing::warn!("Failed to get input events iterator: {err:?}");
             },
+        }
+
+        if let Some(in_ime) = key_in_ime.filter(|_| HOLDS_REDRAW) {
+            self.hold_redraw(in_ime);
         }
 
         if self.window_target.event_loop_proxy.wake_up.swap(false, Ordering::Relaxed) {
@@ -306,10 +356,16 @@ impl EventLoop {
             }
 
             pending_redraw |= self.redraw_flag.get_and_reset();
-            if pending_redraw {
+            if !self.redraw_held(Instant::now()) {
+                self.key_burst = None;
+            }
+
+            if pending_redraw && self.key_burst.is_none() {
                 pending_redraw = false;
                 let event = event::WindowEvent::RedrawRequested;
+                let frame_start = Instant::now();
                 app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                self.frame_time = frame_start.elapsed();
             }
         }
 
@@ -554,9 +610,11 @@ impl EventLoop {
 
         self.pending_redraw |= self.redraw_flag.get_and_reset();
 
+        let held = self.pending_redraw && self.redraw_held(start);
+
         timeout = if self.running
-            && (self.pending_redraw
-                || self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed))
+            && (self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed)
+                || (self.pending_redraw && !held))
         {
             // If we already have work to do then we don't want to block on the next poll
             Some(Duration::ZERO)
@@ -569,7 +627,13 @@ impl EventLoop {
                 },
             };
 
-            min_timeout(control_flow_timeout, timeout)
+            // The poll truncates its timeout to whole milliseconds.
+            let hold = self.redraw_hold.filter(|_| held).map(|hold| {
+                let wait = (hold - start).as_nanos().div_ceil(1_000_000);
+                Duration::from_millis(wait as u64)
+            });
+
+            min_timeout(min_timeout(control_flow_timeout, hold), timeout)
         };
 
         let android_app = self.android_app.clone(); // Don't borrow self as part of poll expression
@@ -587,9 +651,11 @@ impl EventLoop {
                     // a wake up here so we can ignore the wake up if there are no events/requests.
                     // We also ignore wake ups while suspended.
                     self.pending_redraw |= self.redraw_flag.get_and_reset();
+                    let wake_up =
+                        self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed);
+
                     if !self.running
-                        || (!self.pending_redraw
-                            && !self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed))
+                        || (!wake_up && (!self.pending_redraw || self.redraw_held(Instant::now())))
                     {
                         return;
                     }
@@ -617,6 +683,31 @@ impl EventLoop {
 
             self.single_iteration(main_event, app);
         });
+    }
+
+    /// Holds a pending redraw for the next key of the burst, or for the last
+    /// key to come back from the input method.
+    fn hold_redraw(&mut self, in_ime: bool) {
+        let now = Instant::now();
+        let mut frame = self.frame_time.min(MAX_FRAME);
+
+        // A slow frame is worth a longer wait, but not for a lone key.
+        if !self.last_key.is_some_and(|key| now - key < frame) {
+            frame = Duration::ZERO;
+        }
+
+        if !in_ime {
+            self.last_key = Some(now);
+        }
+
+        let burst_end = *self.key_burst.get_or_insert(now) + KEY_BURST.max(frame);
+        let wait = if in_ime { IME_WAIT } else { KEY_WAIT }.max(frame / 4);
+
+        self.redraw_hold = Some(burst_end.min(now + wait));
+    }
+
+    fn redraw_held(&self, now: Instant) -> bool {
+        self.redraw_hold.is_some_and(|hold| now < hold)
     }
 
     fn control_flow(&self) -> ControlFlow {

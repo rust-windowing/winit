@@ -54,6 +54,7 @@ changelog entry.
 - On X11, avoid panicking when querying the position or size of a destroyed window.
 - On Windows, fix a panic when a dead key's `WM_DEADCHAR` arrives after its key press was already dispatched.
 - On Web, fix chorded mouse button presses and releases reporting the wrong `ElementState`.
+- On Android, fix key bursts being delivered at one key per frame, after which keys queued for more than 10 seconds were dropped.
 
 ## Unreleased
 
