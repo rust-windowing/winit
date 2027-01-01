@@ -58,40 +58,37 @@ fn cached_theme() -> Option<Theme> {
     }
 }
 
+jni::bind_java_type! {
+    Context => android.content.Context,
+    type_map = { Resources => android.content.res.Resources },
+    methods { fn get_resources() -> Resources },
+}
+
+jni::bind_java_type! {
+    Resources => android.content.res.Resources,
+    type_map = { Configuration => android.content.res.Configuration },
+    methods { fn get_configuration() -> Configuration },
+}
+
+jni::bind_java_type! {
+    Configuration => android.content.res.Configuration,
+    fields { ui_mode { sig = jint, get = ui_mode } },
+}
+
 /// The theme of the night mode in the activity's configuration.
 ///
 /// Reads the activity's `Resources`: the `AConfiguration` that android-activity
 /// reloads from the activity's `AssetManager` keeps the night mode it was
 /// created with.
 fn read_theme(app: &AndroidApp) -> Option<Theme> {
-    use jni::objects::JObject;
-    use jni::{JavaVM, jni_sig, jni_str};
-
-    let ui_mode = JavaVM::singleton()
+    let activity = app.activity_as_ptr().cast();
+    let ui_mode = jni::JavaVM::singleton()
         .and_then(|vm| {
-            vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            vm.attach_current_thread(|env| {
                 // SAFETY: `AndroidApp` holds a global reference to the activity;
                 // it is borrowed and not deleted.
-                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-
-                let resources = env
-                    .call_method(
-                        &activity,
-                        jni_str!("getResources"),
-                        jni_sig!("()Landroid/content/res/Resources;"),
-                        &[],
-                    )?
-                    .l()?;
-                let config = env
-                    .call_method(
-                        &resources,
-                        jni_str!("getConfiguration"),
-                        jni_sig!("()Landroid/content/res/Configuration;"),
-                        &[],
-                    )?
-                    .l()?;
-
-                env.get_field(&config, jni_str!("uiMode"), jni_sig!("I"))?.i()
+                let activity = unsafe { env.as_cast_raw::<Context>(&activity)? };
+                activity.get_resources(env)?.get_configuration(env)?.ui_mode(env)
             })
         })
         .inspect_err(|error| warn!("Failed to read the night mode: {error}"))
