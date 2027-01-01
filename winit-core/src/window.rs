@@ -1214,7 +1214,10 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// - **Windows:** [`WindowButtons::MINIMIZE`] is ignored for a modal [`WindowType::Dialog`],
     ///   which can't be minimized (see [`WindowAttributes::with_modal`]).
-    /// - **Wayland / X11 / Orbital:** Not implemented.
+    /// - **Wayland:** Applies only to client-side decorations. A disabled close button may remain
+    ///   visible, and the compositor can still request that the window be closed. Dialogs cannot be
+    ///   minimized.
+    /// - **X11 / Orbital:** Not implemented.
     /// - **Web / iOS / Android:** Unsupported.
     fn set_enabled_buttons(&self, buttons: WindowButtons);
 
@@ -1222,7 +1225,11 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **Wayland / X11 / Orbital:** Not implemented. Always returns [`WindowButtons::all`].
+    /// - **Wayland:** With client-side decorations, returns the enabled actions supported by the
+    ///   compositor, regardless of the desktop's button layout. For server-side decorations the
+    ///   button layout is unknown: returns all buttons for windows and all but minimize for
+    ///   dialogs.
+    /// - **X11 / Orbital:** Not implemented. Always returns [`WindowButtons::all`].
     /// - **Web / iOS / Android:** Unsupported. Always returns [`WindowButtons::all`].
     fn enabled_buttons(&self) -> WindowButtons;
 

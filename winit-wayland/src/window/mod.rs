@@ -260,6 +260,7 @@ impl Window {
         );
 
         window_state.set_window_icon(attributes.window_icon);
+        window_state.set_enabled_buttons(attributes.enabled_buttons);
 
         // Set transparency hint.
         window_state.set_transparent(attributes.transparent);
@@ -478,13 +479,12 @@ impl CoreWindow for Window {
         self.common.is_resizable()
     }
 
-    fn set_enabled_buttons(&self, _buttons: WindowButtons) {
-        // TODO(kchibisov) v5 of the xdg_shell allows that.
+    fn set_enabled_buttons(&self, buttons: WindowButtons) {
+        self.common.set_enabled_buttons(buttons);
     }
 
     fn enabled_buttons(&self) -> WindowButtons {
-        // TODO(kchibisov) v5 of the xdg_shell allows that.
-        WindowButtons::all()
+        self.common.enabled_buttons()
     }
 
     fn set_minimized(&self, minimized: bool) {

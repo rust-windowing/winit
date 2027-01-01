@@ -13,7 +13,7 @@ use winit_core::event::{Ime, WindowEvent};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, WindowId, WindowLevel,
+    UserAttentionType, WindowButtons, WindowId, WindowLevel,
 };
 
 use crate::window::Handles;
@@ -144,6 +144,16 @@ impl WindowCommon {
     /// Only meaningful for a top-level surface.
     pub(crate) fn is_resizable(&self) -> bool {
         self.state.lock().unwrap().resizable()
+    }
+
+    pub(crate) fn set_enabled_buttons(&self, buttons: WindowButtons) {
+        if self.state.lock().unwrap().set_enabled_buttons(buttons) {
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn enabled_buttons(&self) -> WindowButtons {
+        self.state.lock().unwrap().enabled_buttons()
     }
 
     #[inline]
