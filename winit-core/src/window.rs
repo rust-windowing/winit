@@ -1019,26 +1019,35 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///   [`Window::surface_size`]._
     fn outer_size(&self) -> PhysicalSize<u32>;
 
-    /// The inset area of the surface that is unobstructed.
+    /// The inset area of the surface that is unobstructed for the given [`SafeAreaRegions`].
     ///
     /// On some devices, especially mobile devices, the screen is not a perfect rectangle, and may
-    /// have rounded corners, notches, bezels, and so on. When drawing your content, you usually
-    /// want to draw your background and other such unimportant content on the entire surface, while
-    /// you will want to restrict important content such as text, interactable or visual indicators
-    /// to the part of the screen that is actually visible; for this, you use the safe area.
+    /// have rounded corners, notches, bezels, system bars, or an on-screen software keyboard. When
+    /// drawing your content, you usually want to draw your background and other such unimportant
+    /// content on the entire surface, while you will want to restrict important content such as
+    /// text, interactable elements, or visual indicators to the part of the screen that is
+    /// actually visible; for this, you use the safe area.
+    ///
+    /// The `regions` bitflags select which obstructions to include (e.g.
+    /// [`SafeAreaRegions::SYSTEM`], [`SafeAreaRegions::KEYBOARD`], or
+    /// [`SafeAreaRegions::ALL`]). When multiple regions are requested, each edge inset is the
+    /// maximum across the requested regions.
     ///
     /// The safe area is a rectangle that is defined relative to the origin at the top-left corner
     /// of the surface, and the size extending downwards to the right. The area will not extend
     /// beyond [the bounds of the surface][Window::surface_size].
     ///
-    /// Note that the safe area does not take occlusion from other windows into account; in a way,
-    /// it is only a "hardware"-level occlusion.
+    /// Note that the safe area does not take occlusion from other windows into account.
     ///
-    /// If the entire content of the surface is visible, this returns `(0, 0, 0, 0)`.
+    /// If the entire content of the surface is visible for the requested regions (or `regions` is
+    /// empty), this returns `(0, 0, 0, 0)`.
     ///
     /// ## Platform-specific
     ///
-    /// - **Android / Orbital / Wayland / Windows / X11:** Unimplemented, returns `(0, 0, 0, 0)`.
+    /// - **Android / iOS:** Supports [`SafeAreaRegions::SYSTEM`] and [`SafeAreaRegions::KEYBOARD`].
+    /// - **macOS / Web:** Supports [`SafeAreaRegions::SYSTEM`]; [`SafeAreaRegions::KEYBOARD`]
+    ///   returns `(0, 0, 0, 0)`.
+    /// - **Orbital / Wayland / Windows / X11:** Unimplemented, returns `(0, 0, 0, 0)`.
     ///
     /// ## Example
     ///
@@ -1046,13 +1055,14 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ```
     /// use dpi::{PhysicalPosition, PhysicalSize};
+    /// use winit_core::window::SafeAreaRegions;
     ///
     /// # let surface_size = dpi::PhysicalSize::new(0, 0);
     /// # #[cfg(requires_window)]
     /// let surface_size = window.surface_size();
     /// # let insets = dpi::PhysicalInsets::new(0, 0, 0, 0);
     /// # #[cfg(requires_window)]
-    /// let insets = window.safe_area();
+    /// let insets = window.safe_area(SafeAreaRegions::ALL);
     ///
     /// let origin = PhysicalPosition::new(insets.left, insets.top);
     /// let size = PhysicalSize::new(
@@ -1060,7 +1070,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///     surface_size.height - insets.top - insets.bottom,
     /// );
     /// ```
-    fn safe_area(&self) -> PhysicalInsets<u32>;
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32>;
 
     /// Sets a minimum dimensions of the window's surface.
     ///
@@ -1847,6 +1857,27 @@ pub enum UserAttentionType {
     /// - **Windows:** Flashes the taskbar button until the application is in focus.
     #[default]
     Informational,
+}
+
+bitflags::bitflags! {
+    /// Regions that can obscure a window's surface and contribute to its safe area.
+    ///
+    /// Used with [`Window::safe_area`] and [`WindowEvent::SafeAreaChanged`].
+    ///
+    /// [`WindowEvent::SafeAreaChanged`]: crate::event::WindowEvent::SafeAreaChanged
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+    pub struct SafeAreaRegions: u32 {
+        /// System UI and hardware obstructions such as status bars, navigation bars,
+        /// home indicators, display cutouts/notches, and title bars extending over the content.
+        const SYSTEM = 1 << 0;
+
+        /// On-screen software keyboard / IME.
+        const KEYBOARD = 1 << 1;
+
+        /// All safe area regions (`SYSTEM | KEYBOARD`).
+        const ALL = Self::SYSTEM.bits() | Self::KEYBOARD.bits();
+    }
 }
 
 bitflags::bitflags! {

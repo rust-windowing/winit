@@ -31,11 +31,12 @@ use winit_core::event_loop::{
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
     self, CursorGrabMode, ImeCapabilities, ImePurpose, ImeRequest, ImeRequestError,
-    ResizeDirection, Theme, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
-    WindowLevel,
+    ResizeDirection, SafeAreaRegions, Theme, Window as CoreWindow, WindowAttributes, WindowButtons,
+    WindowId, WindowLevel,
 };
 
 use crate::keycodes;
+use crate::safe_area::{self, SafeAreaInsets};
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 
@@ -117,6 +118,7 @@ pub struct EventLoop {
     primary_pointer: Option<FingerId>,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    last_safe_area: SafeAreaInsets,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -168,6 +170,7 @@ impl EventLoop {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            last_safe_area: SafeAreaInsets::default(),
         })
     }
 
@@ -200,8 +203,17 @@ impl EventLoop {
                 },
                 MainEvent::WindowResized { .. } => resized = true,
                 MainEvent::RedrawNeeded { .. } => pending_redraw = true,
-                MainEvent::ContentRectChanged { .. } => {
-                    warn!("TODO: find a way to notify application of content rect change");
+                MainEvent::ContentRectChanged { .. } | MainEvent::InsetsChanged { .. } => {
+                    let current = safe_area::query_safe_area_insets(
+                        &self.android_app,
+                        screen_size(&self.android_app),
+                    );
+                    let changed = self.last_safe_area.update(current);
+                    if !changed.is_empty() {
+                        let event = event::WindowEvent::SafeAreaChanged(changed);
+                        app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                        pending_redraw = true;
+                    }
                 },
                 MainEvent::GainedFocus => {
                     HAS_FOCUS.store(true, Ordering::Relaxed);
@@ -256,10 +268,6 @@ impl EventLoop {
                     // XXX: maybe exit mainloop to drop things before being
                     // killed by the OS?
                     warn!("TODO: forward onDestroy notification to application");
-                },
-                MainEvent::InsetsChanged { .. } => {
-                    // XXX: how to forward this state to applications?
-                    warn!("TODO: handle Android InsetsChanged notification");
                 },
                 unknown => {
                     trace!("Unknown MainEvent {unknown:?} (ignored)");
@@ -989,8 +997,8 @@ impl CoreWindow for Window {
         screen_size(&self.app)
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
-        PhysicalInsets::new(0, 0, 0, 0)
+    fn safe_area(&self, regions: SafeAreaRegions) -> PhysicalInsets<u32> {
+        safe_area::safe_area(&self.app, self.outer_size(), regions)
     }
 
     fn set_min_surface_size(&self, _: Option<Size>) {}

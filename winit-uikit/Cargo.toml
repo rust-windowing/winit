@@ -39,14 +39,17 @@ objc2-foundation = { workspace = true, features = [
     "NSArray",
     "NSBundle",
     "NSDate",
+    "NSDictionary",
     "NSEnumerator",
     "NSGeometry",
+    "NSNotification",
     "NSObjCRuntime",
     "NSOperation",
     "NSProcessInfo",
     "NSString",
     "NSThread",
     "NSSet",
+    "NSValue",
 ] }
 objc2-ui-kit = { workspace = true, features = [
     "std",

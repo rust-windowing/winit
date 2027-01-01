@@ -49,6 +49,7 @@ tracing-subscriber = "0.3.18"
 
 # Android dependencies.
 android-activity = "0.6.1"
+jni = "0.22"
 ndk = { version = "0.9.0", features = ["rwh_06"], default-features = false }
 
 # Apple dependencies.

@@ -17,7 +17,7 @@ use crate::event_loop::{AsyncRequestSerial, DndAction};
 use crate::keyboard::{self, ModifiersKeyState, ModifiersKeys, ModifiersState};
 #[cfg(doc)]
 use crate::window::Window;
-use crate::window::{ActivationToken, Theme};
+use crate::window::{ActivationToken, SafeAreaRegions, Theme};
 
 /// Describes the reason the event loop is resuming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,6 +86,36 @@ pub enum WindowEvent {
     ///
     /// [`Window::surface_size`]: crate::window::Window::surface_size
     SurfaceResized(PhysicalSize<u32>),
+
+    /// One or more safe area regions of the window have changed.
+    ///
+    /// Contains the [`SafeAreaRegions`] that changed; query [`Window::safe_area`] with the
+    /// regions you care about to retrieve the updated insets.
+    ///
+    /// This event is independent of [`WindowEvent::SurfaceResized`]: a safe area change does not
+    /// imply that the surface size changed, and if a resize also changes the safe area, both
+    /// events may be emitted.
+    ///
+    /// This event will not necessarily be emitted upon window creation; query [`Window::safe_area`]
+    /// if you need to determine the initial safe area.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - **Android:** The keyboard opening or closing is not always reported, although
+    ///   [`Window::safe_area`] still returns the current insets. To receive these events, use
+    ///   `GameActivity` with an edge-to-edge window, see
+    ///   [`WindowCompat.setDecorFitsSystemWindows`].
+    ///   - `GameActivity`: Not reported if the window isn't edge-to-edge and the keyboard covers
+    ///     the surface without resizing it.
+    ///   - `NativeActivity`: Only changes that move or resize the activity's content view are
+    ///     reported. The keyboard usually doesn't do that in an edge-to-edge window.
+    /// - **iOS:** When the keyboard animates, this is emitted once with the keyboard's final
+    ///   position, not for each frame of the animation.
+    /// - **macOS / Orbital / Wayland / Web / Windows / X11:** Unsupported.
+    ///
+    /// [`Window::safe_area`]: crate::window::Window::safe_area
+    /// [`WindowCompat.setDecorFitsSystemWindows`]: https://developer.android.com/reference/androidx/core/view/WindowCompat#setDecorFitsSystemWindows(android.view.Window,boolean)
+    SafeAreaChanged(SafeAreaRegions),
 
     /// The position of the window has changed.
     ///
@@ -614,6 +644,7 @@ impl WindowEvent {
             | WindowEvent::TouchpadPressure { event_time, .. } => *event_time,
             WindowEvent::ActivationTokenDone { .. }
             | WindowEvent::SurfaceResized(_)
+            | WindowEvent::SafeAreaChanged(_)
             | WindowEvent::Moved(_)
             | WindowEvent::CloseRequested
             | WindowEvent::Destroyed

@@ -38,7 +38,9 @@ use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesWaylan
 use winit::platform::web::{ActiveEventLoopExtWeb, WindowAttributesWeb};
 #[cfg(x11_platform)]
 use winit::platform::x11::{ActiveEventLoopExtX11, WindowAttributesX11};
-use winit::window::{CursorGrabMode, ResizeDirection, Theme, Window, WindowAttributes, WindowId};
+use winit::window::{
+    CursorGrabMode, ResizeDirection, SafeAreaRegions, Theme, Window, WindowAttributes, WindowId,
+};
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 
 #[path = "util/tracing.rs"]
@@ -933,7 +935,7 @@ impl WindowState {
         } else {
             // Draw a different color inside the safe area
             let surface_size = self.window.surface_size();
-            let insets = self.window.safe_area();
+            let insets = self.window.safe_area(SafeAreaRegions::ALL);
             for y in 0..surface_size.height {
                 for x in 0..surface_size.width {
                     let index = y as usize * surface_size.width as usize + x as usize;
