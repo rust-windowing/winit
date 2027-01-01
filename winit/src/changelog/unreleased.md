@@ -75,3 +75,8 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+
+### Fixed
+
+- On Windows, fix the event loop waiting forever after a panic in
+  `about_to_wait` when no message arrives, such as in tests without a window.
