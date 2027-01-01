@@ -7,6 +7,7 @@ use sctk::shell::xdg::window::{DecorationMode, WindowConfigure};
 use sctk::shm::Shm;
 use sctk::subcompositor::SubcompositorState;
 use tracing::warn;
+use winit_core::window::TiledEdges;
 
 #[cfg(feature = "sctk-adwaita")]
 use super::create_sctk_adwaita_config;
@@ -198,7 +199,7 @@ impl WindowState {
         configure: WindowConfigure,
         shm: &Shm,
         subcompositor: &Option<Arc<SubcompositorState>>,
-    ) -> bool {
+    ) -> (bool, Option<TiledEdges>) {
         let new_size = self.configure_frame_and_size(&configure, shm, subcompositor);
 
         let new_state = configure.state;
@@ -210,7 +211,7 @@ impl WindowState {
                     "configure_xdg_toplevel called for a `Popup`. This should never happen, \
                      because popups are configured through `configure_popup`"
                 );
-                return false;
+                return (false, None);
             },
         };
 
@@ -218,6 +219,10 @@ impl WindowState {
         let decoration_mode_changed = last_configure
             .as_ref()
             .is_some_and(|last| last.decoration_mode != configure.decoration_mode);
+
+        let new_tiled = super::tiled_edges_from_xdg(new_state);
+        let old_tiled = old_state.map(super::tiled_edges_from_xdg).unwrap_or(TiledEdges::empty());
+        let tiled = (old_tiled != new_tiled).then_some(new_tiled);
 
         let state_change_requires_resize = old_state
             .map(|old_state| {
@@ -237,9 +242,9 @@ impl WindowState {
             || decoration_mode_changed
         {
             self.resize(new_size);
-            true
+            (true, tiled)
         } else {
-            false
+            (false, tiled)
         }
     }
 }
