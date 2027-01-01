@@ -553,15 +553,22 @@ impl ActiveEventLoop {
                 let canvas = canvas_clone.clone();
 
                 move |new_size| {
-                    let canvas = canvas.borrow();
-                    canvas.set_current_size(new_size);
-                    if canvas.old_size() != new_size {
-                        canvas.set_old_size(new_size);
+                    let should_send = {
+                        let canvas = canvas.borrow();
+                        canvas.set_current_size(new_size);
+                        if canvas.old_size() != new_size {
+                            canvas.set_old_size(new_size);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_send {
                         runner.send_event(Event::WindowEvent {
                             window_id: RootWindowId(id),
                             event: WindowEvent::Resized(new_size),
                         });
-                        canvas.request_animation_frame();
+                        canvas.borrow().request_animation_frame();
                     }
                 }
             },
