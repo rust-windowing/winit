@@ -218,7 +218,7 @@ impl Inner {
 
     #[inline]
     pub fn set_cursor(&self, cursor: Cursor) {
-        self.canvas.borrow_mut().cursor.set_cursor(cursor)
+        self.canvas.borrow().cursor.set_cursor(cursor)
     }
 
     #[inline]
@@ -241,7 +241,7 @@ impl Inner {
 
     #[inline]
     pub fn set_cursor_visible(&self, visible: bool) {
-        self.canvas.borrow_mut().cursor.set_cursor_visible(visible)
+        self.canvas.borrow().cursor.set_cursor_visible(visible)
     }
 
     #[inline]

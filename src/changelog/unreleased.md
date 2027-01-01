@@ -39,3 +39,9 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Fixed
+
+- On Web, fix a `RefCell` borrow panic when calling `Window::set_cursor` or
+  `Window::set_cursor_visible` (or exiting the event loop) during `WindowEvent::Resized` or
+  `WindowEvent::ScaleFactorChanged`.
