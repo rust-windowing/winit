@@ -61,8 +61,23 @@ enum ImeState {
     /// The IME is in preedit.
     Preedit,
 
-    /// The text was just committed, so the next input from the keyboard must be ignored.
+    /// The text was just committed. Normally this consumes the key press.
     Committed,
+}
+
+// AppKit can commit a pending accent on Backspace without calling deleteBackward:.
+// A keyboard layout still needs the deletion. An input method may instead have
+// consumed the key while choosing a candidate.
+fn forward_dead_key_backspace(
+    previous: ImeState,
+    modifiers: ModifiersState,
+    scancode: u16,
+    input_source: &str,
+) -> bool {
+    previous == ImeState::Preedit
+        && modifiers.is_empty()
+        && scancode_to_physicalkey(u32::from(scancode)) == KeyCode::Backspace
+        && input_source.starts_with("com.apple.keyboardlayout.")
 }
 
 bitflags::bitflags! {
@@ -513,6 +528,14 @@ define_class!(
 
             let had_ime_input = match self.ivars().ime_state.get() {
                 ImeState::Committed => {
+                    if forward_dead_key_backspace(
+                        old_ime_state,
+                        self.ivars().modifiers.get().state(),
+                        event.keyCode(),
+                        &self.ivars().input_source.borrow(),
+                    ) {
+                        self.ivars().forward_key_to_app.set(true);
+                    }
                     // Allow normal input after the commit.
                     self.ivars().ime_state.set(ImeState::Ground);
                     true
@@ -1382,5 +1405,33 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
             .unwrap()
     } else {
         event.copy()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_forward_plain_backspace_after_dead_key_composition() {
+        let layout = "com.apple.keyboardlayout.ABC";
+        let plain = ModifiersState::empty();
+        let backspace = 0x33;
+        let enter = 0x24;
+        assert!(forward_dead_key_backspace(ImeState::Preedit, plain, backspace, layout));
+        assert!(!forward_dead_key_backspace(ImeState::Ground, plain, backspace, layout));
+        assert!(!forward_dead_key_backspace(ImeState::Preedit, plain, enter, layout));
+        assert!(!forward_dead_key_backspace(
+            ImeState::Preedit,
+            ModifiersState::ALT,
+            backspace,
+            layout
+        ));
+        assert!(!forward_dead_key_backspace(
+            ImeState::Preedit,
+            plain,
+            backspace,
+            "com.apple.inputmethod.Kotoeri.Japanese"
+        ));
     }
 }

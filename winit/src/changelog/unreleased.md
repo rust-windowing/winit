@@ -85,3 +85,4 @@ changelog entry.
   `UIApplicationSceneManifest`, see the `winit-uikit` documentation. `can_create_surfaces` is then
   called once the first window scene has connected, and `destroy_surfaces` once the last one has
   disconnected.
+- On macOS, fix Backspace leaving a pending dead-key accent in the text.
