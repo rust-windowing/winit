@@ -56,6 +56,8 @@ pub(crate) struct Ime {
     // The actual meat of this struct is boxed away, since it needs to have a fixed location in
     // memory so we can pass a pointer to it around.
     inner: Box<ImeInner>,
+    /// Windows whose context needs a reset because IME was disabled.
+    pending_resets: Vec<ffi::Window>,
 }
 
 impl fmt::Debug for Ime {
@@ -103,7 +105,7 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner })
+            Ok(Ime { xconn, inner, pending_resets: Vec::new() })
         } else {
             Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
         }
@@ -176,6 +178,10 @@ impl Ime {
             return Ok(false);
         }
         if let Some(&mut Some(ref mut context)) = self.inner.contexts.get_mut(&window) {
+            // A context kept while IME is disabled must not compose.
+            if context.composes && !context.is_allowed() {
+                return Ok(false);
+            }
             context.focus(&self.xconn).map(|_| true)
         } else {
             Ok(false)
@@ -202,15 +208,37 @@ impl Ime {
         }
     }
 
-    pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool) {
+    /// Turns IME on or off for the window.
+    ///
+    /// Call [`Self::reset_disabled`] after turning it off.
+    pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool, focused: bool) {
         if self.is_destroyed() {
             return;
         }
 
-        if let Some(&mut Some(ref mut context)) = self.inner.contexts.get_mut(&window)
-            && allowed == context.is_allowed()
-        {
-            return;
+        if let Some(&mut Some(ref mut context)) = self.inner.contexts.get_mut(&window) {
+            if allowed == context.is_allowed() {
+                return;
+            }
+
+            // Keep the context instead of replacing it. The input method can only hand back the
+            // keys it holds while their context exists.
+            if context.composes {
+                context.allowed = allowed;
+                let event = if allowed {
+                    if focused {
+                        let _ = context.focus(&self.xconn);
+                    }
+                    ImeEvent::Enabled
+                } else {
+                    if !self.pending_resets.contains(&window) {
+                        self.pending_resets.push(window);
+                    }
+                    ImeEvent::Disabled
+                };
+                self.inner.event_sender.send((window, event)).expect("Failed to send IME event");
+                return;
+            }
         }
 
         // Remove context for that window.
@@ -218,6 +246,28 @@ impl Ime {
 
         // Create new context supporting IME input.
         let _ = self.create_context(window, allowed);
+    }
+
+    /// Resets the contexts IME was turned off for and unfocuses those where it still is.
+    ///
+    /// Call it once the input method has handed back every key. libX11 stops filtering the keys of
+    /// an unfocused context. A reset waits for the input method and reorders the keys that come
+    /// back meanwhile.
+    pub fn reset_disabled(&mut self) {
+        for window in self.pending_resets.drain(..) {
+            if self.inner.is_destroyed {
+                continue;
+            }
+            if let Some(Some(context)) = self.inner.contexts.get(&window)
+                && context.composes
+            {
+                // Without this a composition would continue once IME is enabled again.
+                self.xconn.reset_ic(context.ic);
+                if !context.is_allowed() {
+                    let _ = context.unfocus(&self.xconn);
+                }
+            }
+        }
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {

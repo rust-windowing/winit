@@ -408,6 +408,7 @@ impl EventLoop {
             ime_event_receiver,
             xi2ext,
             xfiltered_modifiers: VecDeque::with_capacity(MAX_MOD_REPLAY_LEN),
+            ime_held_keys: VecDeque::new(),
             xmodmap,
             xkbext,
             xfixesext,
