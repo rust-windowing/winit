@@ -24,7 +24,6 @@ use crate::backend::{EventListenerHandle, SafeAreaHandle};
 use crate::event_loop::ActiveEventLoop;
 use crate::main_thread::MainThreadMarker;
 use crate::monitor::MonitorHandler;
-use crate::web_sys::event::ButtonsState;
 use crate::window::Inner;
 use crate::{EventLoop, PollStrategy, WaitUntilStrategy, backend, event};
 
@@ -318,7 +317,7 @@ impl Shared {
 
                 if let Some(button) = backend::event::raw_button(&event) {
                     let state = if backend::event::pointer_buttons(&event)
-                        .contains(ButtonsState::from_bits_retain(button))
+                        .contains(backend::event::button_flag(button))
                     {
                         ElementState::Pressed
                     } else {

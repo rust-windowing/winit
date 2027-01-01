@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::f64;
+use std::time::Duration;
 
 use dpi::{LogicalPosition, PhysicalPosition, Position};
 use smol_str::SmolStr;
@@ -8,8 +9,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Event, KeyboardEvent, MouseEvent, Navigator, PointerEvent, WheelEvent};
 use winit_core::event::{
-    ButtonSource, FingerId, Force, MouseButton, MouseScrollDelta, PointerKind, PointerSource,
-    TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt,
+    ButtonSource, EventTime, FingerId, Force, MouseButton, MouseScrollDelta, PointerKind,
+    PointerSource, TabletToolAngle, TabletToolButton, TabletToolData, TabletToolKind,
+    TabletToolTilt,
 };
 use winit_core::keyboard::{
     Key, KeyCode, KeyLocation, ModifiersState, NamedKey, NativeKey, NativeKeyCode, PhysicalKey,
@@ -44,6 +46,10 @@ pub fn pointer_buttons(event: &MouseEvent) -> ButtonsState {
     ButtonsState::from_bits_retain(event.buttons())
 }
 
+pub fn event_time(event: &Event) -> Option<EventTime> {
+    Some(EventTime(Duration::from_secs_f64(event.time_stamp() / 1000.0)))
+}
+
 pub fn raw_button(event: &MouseEvent) -> Option<u16> {
     // https://www.w3.org/TR/pointerevents3/#the-button-property
     #[allow(clippy::disallowed_methods)]
@@ -53,6 +59,20 @@ pub fn raw_button(event: &MouseEvent) -> Option<u16> {
         None
     } else {
         Some(button.try_into().expect("unexpected negative mouse button value"))
+    }
+}
+
+/// Converts a button from [`raw_button()`] into its flag in [`pointer_buttons()`].
+pub fn button_flag(button: u16) -> ButtonsState {
+    // https://www.w3.org/TR/pointerevents3/#the-button-property
+    match button {
+        0 => ButtonsState::LEFT,
+        1 => ButtonsState::MIDDLE,
+        2 => ButtonsState::RIGHT,
+        3 => ButtonsState::BACK,
+        4 => ButtonsState::FORWARD,
+        5 => ButtonsState::ERASER,
+        _ => ButtonsState::empty(),
     }
 }
 
@@ -337,6 +357,18 @@ pub fn pointer_move_event(event: PointerEvent) -> impl Iterator<Item = PointerEv
     }
 }
 
+/// The samples the browser coalesced into a `pointermove` event, ordered from oldest to newest.
+///
+/// The last coalesced event is the dispatched event itself, so it is skipped.
+pub fn pointer_move_history(event: &PointerEvent) -> impl Iterator<Item = PointerEvent> {
+    has_coalesced_events_support(event).then(|| event.get_coalesced_events()).into_iter().flat_map(
+        |events| {
+            let count = events.length().saturating_sub(1) as usize;
+            events.into_iter().take(count).map(PointerEvent::unchecked_from_js)
+        },
+    )
+}
+
 // TODO: Remove when Safari supports `getCoalescedEvents`.
 // See <https://bugs.webkit.org/show_bug.cgi?id=210454>.
 pub fn has_coalesced_events_support(event: &PointerEvent) -> bool {
@@ -358,4 +390,27 @@ pub fn has_coalesced_events_support(event: &PointerEvent) -> bool {
             !support.has_get_coalesced_events().is_undefined()
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_flags_match_buttons_property() {
+        assert_eq!(button_flag(0), ButtonsState::LEFT);
+        assert_eq!(button_flag(1), ButtonsState::MIDDLE);
+        assert_eq!(button_flag(2), ButtonsState::RIGHT);
+        assert_eq!(button_flag(3), ButtonsState::BACK);
+        assert_eq!(button_flag(4), ButtonsState::FORWARD);
+        assert_eq!(button_flag(5), ButtonsState::ERASER);
+    }
+
+    #[test]
+    fn chorded_release_is_not_pressed() {
+        // The left button is released while the right button is still held.
+        let buttons = ButtonsState::RIGHT;
+        assert!(!buttons.contains(button_flag(0)));
+        assert!(buttons.contains(button_flag(2)));
+    }
 }

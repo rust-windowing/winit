@@ -43,15 +43,15 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EnumThreadWindows, GW_OWNER, GWL_STYLE, GWL_USERDATA, GetClientRect, GetCursorPos, GetMenu,
-    GetWindow, HTCAPTION, HTCLIENT, LoadCursorW, MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PEN_FLAG_BARREL, PEN_FLAG_ERASER,
-    PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PM_REMOVE, PT_PEN,
-    PT_TOUCH, PeekMessageW, PostMessageW, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL,
-    RegisterClassExW, RegisterWindowMessageA, SC_MINIMIZE, SC_RESTORE, SIZE_MAXIMIZED,
-    SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetCursor, SetWindowPos, SystemParametersInfoW, TranslateMessage, WHEEL_DELTA,
-    WINDOWPOS, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    GetMessageTime, GetWindow, HTCAPTION, HTCLIENT, LoadCursorW, MINMAXINFO, MNC_CLOSE, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PEN_FLAG_BARREL,
+    PEN_FLAG_ERASER, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y,
+    PM_REMOVE, PT_PEN, PT_TOUCH, PeekMessageW, PostMessageW, QS_ALLINPUT, RI_MOUSE_HWHEEL,
+    RI_MOUSE_WHEEL, RegisterClassExW, RegisterWindowMessageA, SC_MINIMIZE, SC_RESTORE,
+    SIZE_MAXIMIZED, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetWindowPos, SystemParametersInfoW, TranslateMessage,
+    WHEEL_DELTA, WINDOWPOS, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE,
@@ -73,8 +73,9 @@ use winit_core::error::{
     TransferError, UnknownTransfer,
 };
 use winit_core::event::{
-    DeviceEvent, DeviceId, FingerId, Force, Ime, RawKeyEvent, ScrollSource, SurfaceSizeWriter,
-    TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt, TouchPhase, WindowEvent,
+    DeviceEvent, DeviceId, EventTime, FingerId, Force, Ime, RawKeyEvent, ScrollSource,
+    SurfaceSizeWriter, TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt,
+    TouchPhase, WindowEvent,
 };
 use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
 use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
@@ -133,6 +134,17 @@ impl WindowData {
 
     fn window_state_lock(&self) -> MutexGuard<'_, WindowState> {
         self.window_state.lock().unwrap()
+    }
+
+    fn event_time(&self, event_time: u32) -> EventTime {
+        EventTime(self.event_loop_runner.extend_timestamp(event_time))
+    }
+
+    fn message_time(&self) -> Option<EventTime> {
+        // SAFETY: `GetMessageTime` has no preconditions.
+        let time = unsafe { GetMessageTime() };
+        // The time is a 32-bit millisecond tick count that is returned as a signed integer.
+        Some(self.event_time(time as u32))
     }
 }
 
@@ -1346,9 +1358,11 @@ unsafe fn public_window_callback_inner(
         use winit_core::event::WindowEvent::KeyboardInput;
         let events =
             userdata.key_event_builder.process_message(window, msg, wparam, lparam, &mut result);
+        let event_time = userdata.message_time();
         for event in events {
             userdata.send_window_event(window, KeyboardInput {
                 device_id: None,
+                event_time,
                 event: event.event,
                 is_synthetic: event.is_synthetic,
             });
@@ -1843,6 +1857,7 @@ unsafe fn public_window_callback_inner(
             let x = util::get_x_lparam(lparam as u32) as i32;
             let y = util::get_y_lparam(lparam as u32) as i32;
             let position = PhysicalPosition::new(x as f64, y as f64);
+            let event_time = userdata.message_time();
 
             let cursor_moved;
             {
@@ -1859,6 +1874,7 @@ unsafe fn public_window_callback_inner(
                         drop(w);
                         userdata.send_window_event(window, PointerEntered {
                             device_id: None,
+                            event_time,
                             primary: true,
                             position,
                             kind: PointerKind::Mouse,
@@ -1882,6 +1898,7 @@ unsafe fn public_window_callback_inner(
                         drop(w);
                         userdata.send_window_event(window, PointerLeft {
                             device_id: None,
+                            event_time,
                             primary: true,
                             position: Some(position),
                             kind: PointerKind::Mouse,
@@ -1903,9 +1920,11 @@ unsafe fn public_window_callback_inner(
 
                 userdata.send_window_event(window, PointerMoved {
                     device_id: None,
+                    event_time,
                     primary: true,
                     position,
                     source: PointerSource::Mouse,
+                    history: Vec::new(),
                 });
             }
 
@@ -1923,6 +1942,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, PointerLeft {
                 device_id: None,
+                event_time: userdata.message_time(),
                 primary: true,
                 position: None,
                 kind: Mouse,
@@ -1960,6 +1980,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, WindowEvent::MouseWheel {
                 device_id: None,
+                event_time: userdata.message_time(),
                 delta: LineDelta(0.0, value * scroll_lines_multiplier as f32),
                 phase: TouchPhase::Moved,
                 source: ScrollSource::Unknown,
@@ -1994,6 +2015,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, WindowEvent::MouseWheel {
                 device_id: None,
+                event_time: userdata.message_time(),
                 delta: LineDelta(value * scroll_characters_multiplier as f32, 0.0),
                 phase: TouchPhase::Moved,
                 source: ScrollSource::Unknown,
@@ -2031,6 +2053,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, PointerButton {
                 device_id: None,
+                event_time: userdata.message_time(),
                 primary: true,
                 state: Pressed,
                 position,
@@ -2061,6 +2084,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, PointerButton {
                 device_id: None,
+                event_time: userdata.message_time(),
                 primary: true,
                 state: Released,
                 position,
@@ -2095,6 +2119,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, PointerButton {
                 device_id: None,
+                event_time: userdata.message_time(),
                 primary: true,
                 state: Pressed,
                 position,
@@ -2125,6 +2150,7 @@ unsafe fn public_window_callback_inner(
 
             userdata.send_window_event(window, PointerButton {
                 device_id: None,
+                event_time: userdata.message_time(),
                 primary: true,
                 state: Released,
                 position,
@@ -2176,16 +2202,19 @@ unsafe fn public_window_callback_inner(
 
                     let finger_id = FingerId::from_raw(input.dwID as usize);
                     let primary = util::has_flag(input.dwFlags, TOUCHEVENTF_PRIMARY);
+                    let event_time = Some(userdata.event_time(input.dwTime));
 
                     if util::has_flag(input.dwFlags, TOUCHEVENTF_DOWN) {
                         userdata.send_window_event(window, WindowEvent::PointerEntered {
                             device_id: None,
+                            event_time,
                             primary,
                             position,
                             kind: PointerKind::Touch(finger_id),
                         });
                         userdata.send_window_event(window, WindowEvent::PointerButton {
                             device_id: None,
+                            event_time,
                             primary,
                             state: Pressed,
                             position,
@@ -2195,6 +2224,7 @@ unsafe fn public_window_callback_inner(
                     } else if util::has_flag(input.dwFlags, TOUCHEVENTF_UP) {
                         userdata.send_window_event(window, WindowEvent::PointerButton {
                             device_id: None,
+                            event_time,
                             primary,
                             state: Released,
                             position,
@@ -2203,6 +2233,7 @@ unsafe fn public_window_callback_inner(
                         });
                         userdata.send_window_event(window, WindowEvent::PointerLeft {
                             device_id: None,
+                            event_time,
                             primary,
                             position: Some(position),
                             kind: PointerKind::Touch(finger_id),
@@ -2210,9 +2241,11 @@ unsafe fn public_window_callback_inner(
                     } else if util::has_flag(input.dwFlags, TOUCHEVENTF_MOVE) {
                         userdata.send_window_event(window, WindowEvent::PointerMoved {
                             device_id: None,
+                            event_time,
                             primary,
                             position,
                             source: PointerSource::Touch { finger_id, force: None },
+                            history: Vec::new(),
                         });
                     } else {
                         continue;
@@ -2317,6 +2350,7 @@ unsafe fn public_window_callback_inner(
 
                     let finger_id = FingerId::from_raw(pointer_info.pointerId as usize);
                     let primary = util::has_flag(pointer_info.pointerFlags, POINTER_FLAG_PRIMARY);
+                    let event_time = Some(userdata.event_time(pointer_info.dwTime));
 
                     let is_down = util::has_flag(pointer_info.pointerFlags, POINTER_FLAG_DOWN);
                     if is_down || util::has_flag(pointer_info.pointerFlags, POINTER_FLAG_UP) {
@@ -2350,6 +2384,7 @@ unsafe fn public_window_callback_inner(
                         if is_down {
                             userdata.send_window_event(window, WindowEvent::PointerEntered {
                                 device_id: None,
+                                event_time,
                                 primary,
                                 position,
                                 kind,
@@ -2357,6 +2392,7 @@ unsafe fn public_window_callback_inner(
 
                             userdata.send_window_event(window, WindowEvent::PointerButton {
                                 device_id: None,
+                                event_time,
                                 primary,
                                 state: Pressed,
                                 position,
@@ -2366,6 +2402,7 @@ unsafe fn public_window_callback_inner(
                         } else {
                             userdata.send_window_event(window, WindowEvent::PointerButton {
                                 device_id: None,
+                                event_time,
                                 primary,
                                 state: Released,
                                 position,
@@ -2374,6 +2411,7 @@ unsafe fn public_window_callback_inner(
                             });
                             userdata.send_window_event(window, WindowEvent::PointerLeft {
                                 device_id: None,
+                                event_time,
                                 primary,
                                 position: Some(position),
                                 kind,
@@ -2394,9 +2432,11 @@ unsafe fn public_window_callback_inner(
 
                         userdata.send_window_event(window, WindowEvent::PointerMoved {
                             device_id: None,
+                            event_time,
                             primary,
                             position,
                             source,
+                            history: Vec::new(),
                         });
                     } else {
                         continue;
@@ -2690,6 +2730,11 @@ unsafe extern "system" fn thread_event_target_callback(
     // the closure to catch_unwind directly so that the match body indentation wouldn't change and
     // the git blame and history would be preserved.
     let callback = || match msg {
+        // This window is visible and unowned, so a program that closes an app by sending `WM_CLOSE`
+        // to its top-level windows sends it here too. `DefWindowProcW` would destroy it, and
+        // messages sent to it, like proxy wake-ups, would be lost. `EventLoop::drop` destroys it
+        // with `DestroyWindow`, which doesn't go through `WM_CLOSE`.
+        WM_CLOSE => 0,
         WM_NCDESTROY => {
             unsafe { util::set_window_long(window, GWL_USERDATA, 0) };
             userdata_removed = true;
