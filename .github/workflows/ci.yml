@@ -5,6 +5,11 @@ on:
   push:
     branches: [master]
 
+# Cancel outdated runs when a PR is updated. Pushes to master get a unique group, so they all run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   fmt:
     name: Check formatting
