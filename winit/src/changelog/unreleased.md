@@ -77,3 +77,8 @@ changelog entry.
   other platforms.
 - On Web, coalesced pointer samples from `getCoalescedEvents()` are now reported in
   `WindowEvent::PointerMoved::history`, instead of as separate `WindowEvent::PointerMoved` events.
+
+### Fixed
+
+- On Wayland, fix popup reposition requests reusing the same token, which made stale
+  configure events indistinguishable from the latest reposition request.

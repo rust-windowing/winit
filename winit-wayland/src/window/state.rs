@@ -477,23 +477,35 @@ impl WindowState {
 
     /// Try to resize the window when the user can do so.
     pub fn request_surface_size(&mut self, surface_size: Size) -> PhysicalSize<u32> {
-        match &self.window {
+        let scale_factor = self.scale_factor();
+        match &mut self.window {
             WindowType::Window { last_configure, .. } => {
-                if last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
-                    self.resize(surface_size.to_logical(self.scale_factor()))
+                let stateless = last_configure.as_ref().map(Self::is_stateless).unwrap_or(true);
+                if stateless {
+                    self.resize(surface_size.to_logical(scale_factor));
                 }
             },
             WindowType::Dialog { last_configure, .. } => {
-                if last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
-                    self.resize(surface_size.to_logical(self.scale_factor()))
+                let stateless = last_configure.as_ref().map(Self::is_stateless).unwrap_or(true);
+                if stateless {
+                    self.resize(surface_size.to_logical(scale_factor));
                 }
             },
-            WindowType::Popup { popup, xdg_positioner, .. } => {
-                let size = surface_size.to_logical(self.scale_factor());
+            WindowType::Popup {
+                popup,
+                xdg_positioner,
+                reposition_token,
+                reposition_pending,
+                ..
+            } => {
+                let size = surface_size.to_logical(scale_factor);
                 xdg_positioner.set_size(size.width, size.height);
-                if popup.xdg_popup().version() >= 3 {
-                    popup.reposition(xdg_positioner, 0);
-                }
+                crate::popup::reposition_with_token(
+                    popup,
+                    xdg_positioner,
+                    reposition_token,
+                    reposition_pending,
+                );
             },
         }
 

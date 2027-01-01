@@ -12,6 +12,26 @@ use tracing::warn;
 use super::create_sctk_adwaita_config;
 use super::{MIN_WINDOW_SIZE, WindowState, WindowType, WinitFrame};
 
+fn configure_is_stale(
+    kind: &ConfigureKind,
+    reposition_pending: bool,
+    reposition_token: u32,
+    requested: LogicalSize<u32>,
+    configure_width: i32,
+    configure_height: i32,
+) -> bool {
+    match kind {
+        ConfigureKind::Initial => false,
+        ConfigureKind::Reactive => {
+            reposition_pending
+                && (configure_width != requested.width as i32
+                    || configure_height != requested.height as i32)
+        },
+        ConfigureKind::Reposition { token } => *token != reposition_token,
+        _ => false,
+    }
+}
+
 impl WindowState {
     pub fn configure_popup(&mut self, mut configure: PopupConfigure) -> bool {
         // NOTE: when using fractional scaling or wl_compositor@v6 the scaling
@@ -21,19 +41,45 @@ impl WindowState {
             self.size = initial_size.to_logical(self.scale_factor());
         }
 
-        // The popup was constrained to a different size by the compositor
-        let constrained = self.size.width != configure.width as u32
-            || self.size.height != configure.height as u32;
-        let new_size =
-            LogicalSize { width: configure.width as u32, height: configure.height as u32 };
+        let kind = configure.kind.clone();
+        let configure_width = configure.width;
+        let configure_height = configure.height;
+        let requested = self.size;
 
         // NOTE: Set the configure before doing a resize, since we query it during it.
-        if let WindowType::Popup { last_configure, parent_origin, .. } = &mut self.window {
-            let kind = configure.kind.clone();
+        if let WindowType::Popup {
+            last_configure,
+            parent_origin,
+            reposition_token,
+            reposition_pending,
+            ..
+        } = &mut self.window
+        {
+            let stale = configure_is_stale(
+                &kind,
+                *reposition_pending,
+                *reposition_token,
+                requested,
+                configure_width,
+                configure_height,
+            );
+            if matches!(kind, ConfigureKind::Reposition { .. }) && !stale {
+                *reposition_pending = false;
+            }
+            if stale {
+                return false;
+            }
+
             // Consider the frame
             configure.position.0 += parent_origin.x;
             configure.position.1 += parent_origin.y;
             *last_configure = Some(configure);
+
+            // The popup was constrained to a different size by the compositor
+            let constrained = requested.width != configure_width as u32
+                || requested.height != configure_height as u32;
+            let new_size =
+                LogicalSize { width: configure_width as u32, height: configure_height as u32 };
 
             // Always resize on the initial configure to properly initialize the viewport
             // destination and window geometry. This is required for fractional scaling
@@ -241,5 +287,35 @@ impl WindowState {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_popup_configures_are_ignored() {
+        let requested = LogicalSize::new(100, 80);
+        assert!(!configure_is_stale(&ConfigureKind::Initial, true, 2, requested, 10, 10));
+        assert!(configure_is_stale(
+            &ConfigureKind::Reposition { token: 1 },
+            true,
+            2,
+            requested,
+            100,
+            80
+        ));
+        assert!(!configure_is_stale(
+            &ConfigureKind::Reposition { token: 2 },
+            true,
+            2,
+            requested,
+            100,
+            80
+        ));
+        assert!(configure_is_stale(&ConfigureKind::Reactive, true, 2, requested, 90, 80));
+        assert!(!configure_is_stale(&ConfigureKind::Reactive, true, 2, requested, 100, 80));
+        assert!(!configure_is_stale(&ConfigureKind::Reactive, false, 2, requested, 90, 80));
     }
 }

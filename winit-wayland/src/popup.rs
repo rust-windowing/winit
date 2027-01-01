@@ -141,6 +141,8 @@ impl Popup {
                     gravity,
                     constraint_adjustment,
                 ),
+                reposition_token: 0,
+                reposition_pending: false,
             },
             attributes.preferred_theme,
             false,
@@ -243,8 +245,15 @@ impl CoreWindow for Popup {
         let mut state = self.common.state.lock().unwrap();
         let scale_factor = state.scale_factor();
 
-        if let WindowType::Popup { popup, xdg_positioner, parent_origin, positioner, .. } =
-            &mut state.window
+        if let WindowType::Popup {
+            popup,
+            xdg_positioner,
+            parent_origin,
+            positioner,
+            reposition_token,
+            reposition_pending,
+            ..
+        } = &mut state.window
         {
             let (position, size) = new_positioner.anchor_rect;
             let mut size: LogicalSize<i32> = size.to_logical(scale_factor);
@@ -270,9 +279,7 @@ impl CoreWindow for Popup {
             let offset: LogicalPosition<i32> = new_positioner.offset.to_logical(scale_factor);
             xdg_positioner.set_offset(offset.x, offset.y);
 
-            if popup.xdg_popup().version() >= 3 {
-                popup.reposition(xdg_positioner, 0);
-            }
+            reposition_with_token(popup, xdg_positioner, reposition_token, reposition_pending);
         }
     }
 
@@ -313,8 +320,15 @@ impl CoreWindow for Popup {
     fn set_outer_position(&self, position: Position) {
         let mut state = self.common.state.lock().unwrap();
         let scale_factor = state.scale_factor();
-        if let WindowType::Popup { popup, xdg_positioner, positioner, parent_origin, .. } =
-            &mut state.window
+        if let WindowType::Popup {
+            popup,
+            xdg_positioner,
+            positioner,
+            parent_origin,
+            reposition_token,
+            reposition_pending,
+            ..
+        } = &mut state.window
         {
             let size = positioner.anchor_rect.1;
             positioner.anchor_rect = (position, size);
@@ -328,9 +342,7 @@ impl CoreWindow for Popup {
                 logical_size.width,
                 logical_size.height,
             );
-            if popup.xdg_popup().version() >= 3 {
-                popup.reposition(xdg_positioner, 0);
-            }
+            reposition_with_token(popup, xdg_positioner, reposition_token, reposition_pending);
         }
     }
 
@@ -549,6 +561,20 @@ impl CoreWindow for Popup {
     fn rwh_06_window_handle(&self) -> &dyn rwh_06::HasWindowHandle {
         &self.common
     }
+}
+
+pub(crate) fn reposition_with_token(
+    popup: &SctkPopup,
+    xdg_positioner: &XdgPositioner,
+    reposition_token: &mut u32,
+    reposition_pending: &mut bool,
+) {
+    if popup.xdg_popup().version() < 3 {
+        return;
+    }
+    *reposition_token = reposition_token.wrapping_add(1).max(1);
+    *reposition_pending = true;
+    popup.reposition(xdg_positioner, *reposition_token);
 }
 
 fn from_gravity(
