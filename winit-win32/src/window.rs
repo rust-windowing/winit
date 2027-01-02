@@ -11,7 +11,9 @@ use dpi::{
     LogicalPosition, LogicalSize, PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size,
 };
 use tracing::warn;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HWND, LPARAM, POINT, POINTS, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE,
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
@@ -49,7 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, TrackPopupMenu, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCLBUTTONDOWN, WM_SETICON,
     WM_SYSCOMMAND, WNDCLASSEXW, WS_CAPTION, WS_SIZEBOX,
 };
-use windows_sys::core::PCWSTR;
+use windows_sys::core::{HRESULT, PCWSTR};
 use windows_sys::w;
 use winit_common::positioner::place_window;
 use winit_core::cursor::Cursor;
@@ -1900,27 +1902,157 @@ unsafe fn register_window_class(class_name: &[u16]) {
     unsafe { RegisterClassExW(&class) };
 }
 
-struct ComInitialized(#[allow(dead_code)] *mut ());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComInitStatus {
+    /// `CoInitializeEx` returned `S_OK` or `S_FALSE`; COM is usable and this thread owns one
+    /// initialization that must be balanced with `CoUninitialize`.
+    Owned,
+    /// `CoInitializeEx` returned `RPC_E_CHANGED_MODE`; COM is already initialized in a different
+    /// apartment and remains usable, but must not be uninitialized by us.
+    AlreadyInitializedOtherMode,
+    /// `CoInitializeEx` failed; COM must neither be used nor uninitialized.
+    Failed,
+}
+
+impl ComInitStatus {
+    fn from_hresult(hr: HRESULT) -> Self {
+        match hr {
+            S_OK | S_FALSE => Self::Owned,
+            RPC_E_CHANGED_MODE => Self::AlreadyInitializedOtherMode,
+            _ => Self::Failed,
+        }
+    }
+
+    fn is_usable(self) -> bool {
+        !matches!(self, Self::Failed)
+    }
+
+    fn owns_init(self) -> bool {
+        matches!(self, Self::Owned)
+    }
+}
+
+struct ComInitialized(ComInitStatus);
+
+impl ComInitialized {
+    fn new() -> Self {
+        let hr = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        Self(ComInitStatus::from_hresult(hr))
+    }
+
+    fn is_usable(&self) -> bool {
+        self.0.is_usable()
+    }
+}
+
 impl Drop for ComInitialized {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.0.owns_init() {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+struct TaskbarList(*mut ITaskbarList);
+
+impl TaskbarList {
+    unsafe fn new() -> Option<Self> {
+        let mut ptr: *mut ITaskbarList = ptr::null_mut();
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_TaskbarList,
+                ptr::null_mut(),
+                CLSCTX_ALL,
+                &IID_ITaskbarList,
+                &mut ptr as *mut _ as *mut _,
+            )
+        };
+        if hr != S_OK || ptr.is_null() {
+            // In Visual Studio retrieving the taskbar list fails.
+            return None;
+        }
+
+        // Wrap immediately so an early return on `HrInit` failure still releases the interface.
+        let list = Self(ptr);
+        let hr_init = unsafe { (*(*list.0).lpVtbl).HrInit };
+        if unsafe { hr_init(list.0) } != S_OK {
+            // In some old Windows versions, the taskbar object could not be initialized.
+            return None;
+        }
+
+        Some(list)
+    }
+}
+
+impl Drop for TaskbarList {
+    fn drop(&mut self) {
+        unsafe {
+            let release = (*(*self.0).lpVtbl).parent.Release;
+            release(self.0.cast());
+        }
+    }
+}
+
+struct TaskbarList2(*mut ITaskbarList2);
+
+impl TaskbarList2 {
+    unsafe fn new() -> Option<Self> {
+        let mut ptr: *mut ITaskbarList2 = ptr::null_mut();
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_TaskbarList,
+                ptr::null_mut(),
+                CLSCTX_ALL,
+                &IID_ITaskbarList2,
+                &mut ptr as *mut _ as *mut _,
+            )
+        };
+        if hr != S_OK || ptr.is_null() {
+            // In Visual Studio retrieving the taskbar list fails.
+            return None;
+        }
+
+        // Wrap immediately so an early return on `HrInit` failure still releases the interface.
+        let list = Self(ptr);
+        let hr_init = unsafe { (*(*list.0).lpVtbl).parent.HrInit };
+        if unsafe { hr_init(list.0.cast()) } != S_OK {
+            // In some old Windows versions, the taskbar object could not be initialized.
+            return None;
+        }
+
+        Some(list)
+    }
+}
+
+impl Drop for TaskbarList2 {
+    fn drop(&mut self) {
+        unsafe {
+            let release = (*(*self.0).lpVtbl).parent.parent.Release;
+            release(self.0.cast());
+        }
+    }
+}
+
+struct ComState {
+    // Fields drop in declaration order: cached COM interfaces must be released before
+    // `com_init` calls `CoUninitialize`.
+    taskbar_list: Cell<Option<TaskbarList>>,
+    taskbar_list2: Cell<Option<TaskbarList2>>,
+    com_init: ComInitialized,
+}
+
+impl ComState {
+    fn new() -> Self {
+        Self {
+            taskbar_list: Cell::new(None),
+            taskbar_list2: Cell::new(None),
+            com_init: ComInitialized::new(),
+        }
     }
 }
 
 thread_local! {
-    static COM_INITIALIZED: ComInitialized = {
-        unsafe {
-            CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32);
-            ComInitialized(ptr::null_mut())
-        }
-    };
-
-    static TASKBAR_LIST: Cell<*mut ITaskbarList> = const { Cell::new(ptr::null_mut()) };
-    static TASKBAR_LIST2: Cell<*mut ITaskbarList2> = const { Cell::new(ptr::null_mut()) };
-}
-
-pub fn com_initialized() {
-    COM_INITIALIZED.with(|_| {});
+    static COM_STATE: ComState = ComState::new();
 }
 
 // Reference Implementation:
@@ -1932,76 +2064,47 @@ pub fn com_initialized() {
 // heuristics to determine how the window should be treated, which means
 // that it could still consider the window as fullscreen. :(
 unsafe fn taskbar_mark_fullscreen(handle: HWND, fullscreen: bool) {
-    com_initialized();
-
-    TASKBAR_LIST2.with(|task_bar_list2_ptr| {
-        let mut task_bar_list2 = task_bar_list2_ptr.get();
-
-        if task_bar_list2.is_null() {
-            let hr = unsafe {
-                CoCreateInstance(
-                    &CLSID_TaskbarList,
-                    ptr::null_mut(),
-                    CLSCTX_ALL,
-                    &IID_ITaskbarList2,
-                    &mut task_bar_list2 as *mut _ as *mut _,
-                )
-            };
-            if hr != S_OK {
-                // In visual studio retrieving the taskbar list fails
-                return;
-            }
-
-            let hr_init = unsafe { (*(*task_bar_list2).lpVtbl).parent.HrInit };
-            if unsafe { hr_init(task_bar_list2.cast()) } != S_OK {
-                // In some old windows, the taskbar object could not be created, we just ignore it
-                return;
-            }
-            task_bar_list2_ptr.set(task_bar_list2)
+    COM_STATE.with(|state| {
+        if !state.com_init.is_usable() {
+            return;
         }
 
-        task_bar_list2 = task_bar_list2_ptr.get();
-        let mark_fullscreen_window = unsafe { (*(*task_bar_list2).lpVtbl).MarkFullscreenWindow };
-        unsafe { mark_fullscreen_window(task_bar_list2, handle, fullscreen.into()) };
-    })
+        let Some(taskbar_list2) =
+            state.taskbar_list2.take().or_else(|| unsafe { TaskbarList2::new() })
+        else {
+            return;
+        };
+
+        let mark_fullscreen_window = unsafe { (*(*taskbar_list2.0).lpVtbl).MarkFullscreenWindow };
+        unsafe { mark_fullscreen_window(taskbar_list2.0, handle, fullscreen.into()) };
+
+        // `replace` drops any duplicate created during a re-entrant call.
+        state.taskbar_list2.replace(Some(taskbar_list2));
+    });
 }
 
 pub(crate) unsafe fn set_skip_taskbar(hwnd: HWND, skip: bool) {
-    com_initialized();
-    TASKBAR_LIST.with(|task_bar_list_ptr| {
-        let mut task_bar_list = task_bar_list_ptr.get();
-
-        if task_bar_list.is_null() {
-            let hr = unsafe {
-                CoCreateInstance(
-                    &CLSID_TaskbarList,
-                    ptr::null_mut(),
-                    CLSCTX_ALL,
-                    &IID_ITaskbarList,
-                    &mut task_bar_list as *mut _ as *mut _,
-                )
-            };
-            if hr != S_OK {
-                // In visual studio retrieving the taskbar list fails
-                return;
-            }
-
-            let hr_init = unsafe { (*(*task_bar_list).lpVtbl).HrInit };
-            if unsafe { hr_init(task_bar_list.cast()) } != S_OK {
-                // In some old windows, the taskbar object could not be created, we just ignore it
-                return;
-            }
-            task_bar_list_ptr.set(task_bar_list)
+    COM_STATE.with(|state| {
+        if !state.com_init.is_usable() {
+            return;
         }
 
-        task_bar_list = task_bar_list_ptr.get();
+        let Some(taskbar_list) =
+            state.taskbar_list.take().or_else(|| unsafe { TaskbarList::new() })
+        else {
+            return;
+        };
+
         if skip {
-            let delete_tab = unsafe { (*(*task_bar_list).lpVtbl).DeleteTab };
-            unsafe { delete_tab(task_bar_list, hwnd) };
+            let delete_tab = unsafe { (*(*taskbar_list.0).lpVtbl).DeleteTab };
+            unsafe { delete_tab(taskbar_list.0, hwnd) };
         } else {
-            let add_tab = unsafe { (*(*task_bar_list).lpVtbl).AddTab };
-            unsafe { add_tab(task_bar_list, hwnd) };
+            let add_tab = unsafe { (*(*taskbar_list.0).lpVtbl).AddTab };
+            unsafe { add_tab(taskbar_list.0, hwnd) };
         }
+
+        // `replace` drops any duplicate created during a re-entrant call.
+        state.taskbar_list.replace(Some(taskbar_list));
     });
 }
 
@@ -2043,4 +2146,131 @@ unsafe fn force_window_active(handle: HWND) {
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), mem::size_of::<INPUT>() as i32) };
 
     unsafe { SetForegroundWindow(handle) };
+}
+
+#[cfg(test)]
+mod com_tests {
+    use std::cell::Cell;
+
+    use windows_sys::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
+    use windows_sys::Win32::System::Com::COINIT_MULTITHREADED;
+
+    use super::*;
+    use crate::definitions::{ITaskbarList2Vtbl, ITaskbarListVtbl, IUnknown, IUnknownVtbl};
+
+    unsafe extern "system" fn stub_query_interface(
+        _this: *mut IUnknown,
+        _riid: *const windows_sys::core::GUID,
+        _ppv: *mut *mut c_void,
+    ) -> HRESULT {
+        E_FAIL
+    }
+
+    unsafe extern "system" fn stub_add_ref(_this: *mut IUnknown) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn stub_hr_init(_this: *mut ITaskbarList) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_hwnd_op(_this: *mut ITaskbarList, _hwnd: HWND) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn stub_mark_fullscreen(
+        _this: *mut ITaskbarList2,
+        _hwnd: HWND,
+        _fullscreen: windows_sys::core::BOOL,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    #[test]
+    fn com_init_status_from_hresult() {
+        assert_eq!(ComInitStatus::from_hresult(S_OK), ComInitStatus::Owned);
+        assert!(ComInitStatus::from_hresult(S_OK).owns_init());
+        assert!(ComInitStatus::from_hresult(S_OK).is_usable());
+
+        assert_eq!(ComInitStatus::from_hresult(S_FALSE), ComInitStatus::Owned);
+        assert!(ComInitStatus::from_hresult(S_FALSE).owns_init());
+        assert!(ComInitStatus::from_hresult(S_FALSE).is_usable());
+
+        assert_eq!(
+            ComInitStatus::from_hresult(RPC_E_CHANGED_MODE),
+            ComInitStatus::AlreadyInitializedOtherMode
+        );
+        assert!(!ComInitStatus::from_hresult(RPC_E_CHANGED_MODE).owns_init());
+        assert!(ComInitStatus::from_hresult(RPC_E_CHANGED_MODE).is_usable());
+
+        for err in [E_FAIL, E_OUTOFMEMORY] {
+            assert_eq!(ComInitStatus::from_hresult(err), ComInitStatus::Failed);
+            assert!(!ComInitStatus::from_hresult(err).owns_init());
+            assert!(!ComInitStatus::from_hresult(err).is_usable());
+        }
+    }
+
+    #[test]
+    fn com_state_drops_taskbar_interfaces_and_releases_once() {
+        thread_local! {
+            static RELEASES: Cell<u32> = const { Cell::new(0) };
+        }
+
+        unsafe extern "system" fn count_release(_this: *mut IUnknown) -> u32 {
+            RELEASES.with(|r| r.set(r.get() + 1));
+            0
+        }
+
+        let vtbl1 = ITaskbarListVtbl {
+            parent: IUnknownVtbl {
+                QueryInterface: stub_query_interface,
+                AddRef: stub_add_ref,
+                Release: count_release,
+            },
+            HrInit: stub_hr_init,
+            AddTab: stub_hwnd_op,
+            DeleteTab: stub_hwnd_op,
+            ActivateTab: stub_hwnd_op,
+            SetActiveAlt: stub_hwnd_op,
+        };
+        let vtbl2 = ITaskbarList2Vtbl { parent: vtbl1, MarkFullscreenWindow: stub_mark_fullscreen };
+        let mut obj1 = ITaskbarList { lpVtbl: &vtbl2.parent };
+        let mut obj2 = ITaskbarList2 { lpVtbl: &vtbl2 };
+
+        RELEASES.with(|r| r.set(0));
+        let state = ComState {
+            taskbar_list: Cell::new(Some(TaskbarList(&mut obj1))),
+            taskbar_list2: Cell::new(Some(TaskbarList2(&mut obj2))),
+            com_init: ComInitialized(ComInitStatus::Failed),
+        };
+        drop(state);
+
+        assert_eq!(RELEASES.with(Cell::get), 2);
+    }
+
+    #[test]
+    fn com_initialized_does_not_uninitialize_mta_apartment() {
+        std::thread::spawn(|| {
+            let hr_init = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) };
+            assert!(hr_init == S_OK || hr_init == S_FALSE);
+
+            let guard = ComInitialized::new();
+            assert_eq!(guard.0, ComInitStatus::AlreadyInitializedOtherMode);
+            assert!(guard.is_usable());
+            drop(guard);
+
+            // If `guard` wrongly called `CoUninitialize`, this would have returned `S_OK`
+            // (after tearing down the caller's apartment) or succeeded on a fresh apartment.
+            let hr_after = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) };
+            assert_eq!(hr_after, S_FALSE);
+
+            // Balance both MTA initializations from this test.
+            unsafe {
+                CoUninitialize();
+                CoUninitialize();
+            }
+        })
+        .join()
+        .unwrap();
+    }
 }
