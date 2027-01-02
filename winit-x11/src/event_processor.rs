@@ -13,7 +13,7 @@ use winit_core::application::ApplicationHandler;
 use winit_core::event::{
     ButtonSource, DeviceEvent, DeviceId, ElementState, EventTime, FingerId, Ime, MouseButton,
     MouseScrollDelta, PointerKind, PointerSource, RawKeyEvent, ScrollSource, SurfaceSizeWriter,
-    TouchPhase, WindowEvent,
+    TabletToolButton, TabletToolData, TabletToolKind, TabletToolTilt, TouchPhase, WindowEvent,
 };
 use winit_core::event_loop::DndAction;
 use winit_core::keyboard::ModifiersState;
@@ -40,7 +40,7 @@ use xkbcommon_dl::xkb_mod_mask_t;
 use crate::atoms::*;
 use crate::data_transfer::{ClipboardSelectionType, DndState, SelectionType};
 use crate::event_loop::{
-    ALL_DEVICES, ActiveEventLoop, CookieResultExt, Device, DeviceInfo, DeviceType,
+    ALL_DEVICES, ActiveEventLoop, CookieResultExt, Device, DeviceInfo, DeviceType, PenAxisType,
     ScrollOrientation, mkdid, mkwid,
 };
 use crate::ime::{ImeEvent, ImeEventReceiver, ImeReceiver, ImeRequest};
@@ -65,6 +65,7 @@ pub struct EventProcessor {
     pub xfixesext: ExtensionInformation,
     pub target: ActiveEventLoop,
     pub xkb_context: Context,
+    pub tablet_data: TabletToolData,
     // Number of touch events currently in progress
     pub num_touch: u32,
     // This is the last pressed key that is repeatable (if it hasn't been
@@ -1244,13 +1245,16 @@ impl EventProcessor {
         // Set the timestamp.
         self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
-        let Some(DeviceType::Mouse) = self
+        let kind = match self
             .devices
             .borrow()
             .get(&mkdid(event.sourceid as xinput::DeviceId))
             .map(|device| device.r#type)
-        else {
-            return;
+        {
+            Some(DeviceType::Mouse) => TabletToolKind::Mouse,
+            Some(DeviceType::Pen) => TabletToolKind::Pen,
+            Some(DeviceType::Eraser) => TabletToolKind::Eraser,
+            _ => return,
         };
 
         // Deliver multi-touch events instead of emulated mouse events.
@@ -1261,6 +1265,8 @@ impl EventProcessor {
         let position = PhysicalPosition::new(event.event_x, event.event_y);
         let event_time = self.event_time(event.time);
 
+        // Either use the correct mouse button, or use the same mapping of stylus buttons as in `TabletToolButton: From<TabletToolButton>`
+        // I.e. Contact = Left, Barrel = Right, Other(1) = Middle
         let event = match event.detail as u32 {
             xlib::Button1 => WindowEvent::PointerButton {
                 device_id,
@@ -1268,7 +1274,15 @@ impl EventProcessor {
                 primary: true,
                 state,
                 position,
-                button: MouseButton::Left.into(),
+                button: if kind == TabletToolKind::Mouse {
+                    MouseButton::Left.into()
+                } else {
+                    ButtonSource::TabletTool {
+                        kind,
+                        button: TabletToolButton::Contact,
+                        data: self.tablet_data.clone(),
+                    }
+                },
                 is_macos_activation_click: false,
             },
             xlib::Button2 => WindowEvent::PointerButton {
@@ -1277,7 +1291,15 @@ impl EventProcessor {
                 primary: true,
                 state,
                 position,
-                button: MouseButton::Middle.into(),
+                button: if kind == TabletToolKind::Mouse {
+                    MouseButton::Middle.into()
+                } else {
+                    ButtonSource::TabletTool {
+                        kind,
+                        button: TabletToolButton::Other(1),
+                        data: self.tablet_data.clone(),
+                    }
+                },
                 is_macos_activation_click: false,
             },
             xlib::Button3 => WindowEvent::PointerButton {
@@ -1286,7 +1308,15 @@ impl EventProcessor {
                 primary: true,
                 state,
                 position,
-                button: MouseButton::Right.into(),
+                button: if kind == TabletToolKind::Mouse {
+                    MouseButton::Right.into()
+                } else {
+                    ButtonSource::TabletTool {
+                        kind,
+                        button: TabletToolButton::Barrel,
+                        data: self.tablet_data.clone(),
+                    }
+                },
                 is_macos_activation_click: false,
             },
 
@@ -1294,7 +1324,9 @@ impl EventProcessor {
             // those. In practice, even clicky scroll wheels appear to be reported by
             // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
             // special-case these button presses.
-            4..=7 => match state {
+            4..=7 => {
+                if kind == TabletToolKind::Mouse {
+                    match state {
                 ElementState::Pressed => WindowEvent::MouseWheel {
                     device_id,
                     event_time,
@@ -1309,9 +1341,13 @@ impl EventProcessor {
                     phase: TouchPhase::Moved,
                 },
                 ElementState::Released => return,
+                    }
+                } else {
+                    return;
+                }
             },
 
-            x @ 8..37 => WindowEvent::PointerButton {
+            x @ 8..=0xff => WindowEvent::PointerButton {
                 device_id,
                 event_time,
                 primary: true,
@@ -1319,17 +1355,23 @@ impl EventProcessor {
                 position,
                 // Button 8 maps to MouseButton::BACK = 3; 36 maps to MouseButton::Button32.
                 // 255 is the largest code yielded on X11 (tested).
-                button: MouseButton::try_from_u8((x - 5) as u8).unwrap().into(),
-                is_macos_activation_click: false,
-            },
-            x @ 37..=0xff => WindowEvent::PointerButton {
-                device_id,
-                event_time,
-                primary: true,
-                state,
-                position,
-                // 255 is the largest code yielded on X11 (tested).
-                button: ButtonSource::Unknown(x as u16),
+                button: if kind == TabletToolKind::Mouse {
+                    if x < 37 {
+                        MouseButton::try_from_u8((x - 5) as u8).unwrap().into()
+                    } else {
+                        ButtonSource::Unknown(x as u16)
+                    }
+                } else {
+                    ButtonSource::TabletTool {
+                        kind,
+                        button: TabletToolButton::Other(if x < 37 {
+                            (x - 5) as u16
+                        } else {
+                            x as u16
+                        }),
+                        data: self.tablet_data.clone(),
+                    }
+                },
                 is_macos_activation_click: false,
             },
             _ => return,
@@ -1338,17 +1380,20 @@ impl EventProcessor {
         app.window_event(&self.target, window_id, event);
     }
 
-    fn xinput2_mouse_motion(&self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {
+    fn xinput2_mouse_motion(&mut self, event: &XIDeviceEvent, app: &mut dyn ApplicationHandler) {
         // Set the timestamp.
         self.target.xconn.set_timestamp(event.time as xproto::Timestamp);
 
-        let Some(DeviceType::Mouse) = self
+        let kind = match self
             .devices
             .borrow()
             .get(&mkdid(event.sourceid as xinput::DeviceId))
             .map(|device| device.r#type)
-        else {
-            return;
+        {
+            Some(DeviceType::Mouse) => TabletToolKind::Mouse,
+            Some(DeviceType::Pen) => TabletToolKind::Pen,
+            Some(DeviceType::Eraser) => TabletToolKind::Eraser,
+            _ => return,
         };
 
         let device_id = Some(mkdid(event.deviceid as xinput::DeviceId));
@@ -1370,7 +1415,11 @@ impl EventProcessor {
                 event_time,
                 primary: true,
                 position,
-                source: PointerSource::Mouse,
+                source: if kind == TabletToolKind::Mouse {
+                    PointerSource::Mouse
+                } else {
+                    PointerSource::TabletTool { kind, data: self.tablet_data.clone() } // TODO first update tablet data, then trigger this event!
+                },
                 history: Vec::new(),
             };
             app.window_event(&self.target, window_id, event);
@@ -1388,7 +1437,6 @@ impl EventProcessor {
             None => return,
         };
 
-        let mut events = Vec::new();
         let mut value = event.valuators.values;
         for i in 0..event.valuators.mask_len * 8 {
             if !xinput2::XIMaskIsSet(mask, i) {
@@ -1397,34 +1445,65 @@ impl EventProcessor {
 
             let x = unsafe { *value };
 
-            if let Some(&mut (_, ref mut info)) =
-                physical_device.scroll_axes.iter_mut().find(|&&mut (axis, _)| axis == i as _)
-            {
-                let delta = (x - info.position) / info.increment;
-                info.position = x;
-                // X11 vertical scroll coordinates are opposite to winit's
-                let delta = match info.orientation {
-                    ScrollOrientation::Horizontal => {
-                        MouseScrollDelta::LineDelta(-delta as f32, 0.0)
-                    },
-                    ScrollOrientation::Vertical => MouseScrollDelta::LineDelta(0.0, -delta as f32),
-                };
+            if kind == TabletToolKind::Mouse {
+                if let Some(&mut (_, ref mut info)) =
+                    physical_device.scroll_axes.iter_mut().find(|&&mut (axis, _)| axis == i as _)
+                {
+                    let delta = (x - info.position) / info.increment;
+                    info.position = x;
+                    // X11 vertical scroll coordinates are opposite to winit's
+                    let delta = match info.orientation {
+                        ScrollOrientation::Horizontal => {
+                            MouseScrollDelta::LineDelta(-delta as f32, 0.0)
+                        },
+                        ScrollOrientation::Vertical => MouseScrollDelta::LineDelta(0.0, -delta as f32),
+                    };
 
-                let event = WindowEvent::MouseWheel {
-                    device_id,
-                    delta,
-                    phase: TouchPhase::Moved,
-                    event_time,
-                    source: ScrollSource::Unknown,
-                };
-                events.push(event);
+                    let event = WindowEvent::MouseWheel {
+                        device_id,
+                        delta,
+                        phase: TouchPhase::Moved,
+                        event_time,
+                        source: ScrollSource::Unknown,
+                    };
+                    app.window_event(&self.target, window_id, event);
+                }
+            } else {
+                if let Some(&mut (_, ref mut info)) =
+                    physical_device.pen_axes.iter_mut().find(|&&mut (axis, _)| axis == i as _)
+                {
+                    // detect pressure and tilt values (they are "scroll axes")
+                    match info.ty {
+                        PenAxisType::Pressure => {
+                            self.tablet_data.force = Some(winit_core::event::Force::Calibrated {
+                                force: x,
+                                max_possible_force: info.max,
+                            })
+                        },
+                        PenAxisType::TiltX | PenAxisType::TiltY => {
+                            let mut tx = 0;
+                            let mut ty = 0;
+                            if let Some(t) = self.tablet_data.tilt {
+                                tx = t.x;
+                                ty = t.y;
+                            }
+                            if info.max != info.min {
+                                let value = (((x - info.min) / (info.max - info.min)
+                                    - (info.max + info.min) * 0.5)
+                                    * 90.0) as i8;
+                                if info.ty == PenAxisType::TiltX {
+                                    tx = value;
+                                } else {
+                                    ty = value;
+                                }
+                            }
+                            self.tablet_data.tilt = Some(TabletToolTilt { x: tx, y: ty });
+                        },
+                    }
+                }
             }
 
             value = unsafe { value.offset(1) };
-        }
-
-        for event in events {
-            app.window_event(&self.target, window_id, event);
         }
     }
 
@@ -1732,7 +1811,7 @@ impl EventProcessor {
             value = unsafe { value.offset(1) };
         }
 
-        let Some(DeviceType::Mouse) = self
+        let Some(DeviceType::Mouse | DeviceType::Pen | DeviceType::Eraser) = self
             .devices
             .borrow()
             .get(&mkdid(xev.sourceid as xinput::DeviceId))

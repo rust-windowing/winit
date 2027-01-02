@@ -412,6 +412,7 @@ impl EventLoop {
             xkbext,
             xfixesext,
             xkb_context,
+            tablet_data: Default::default(),
             num_touch: 0,
             held_key_press: None,
             first_touch: None,
@@ -1234,6 +1235,7 @@ pub(crate) fn mkdid(w: xinput::DeviceId) -> DeviceId {
 pub struct Device {
     _name: String,
     pub(crate) scroll_axes: Vec<(i32, ScrollAxis)>,
+    pub(crate) pen_axes: Vec<(i32, PenAxis)>,
     // For master devices, this is the paired device (pointer <-> keyboard).
     // For slave devices, this is the master.
     pub(crate) attachment: c_int,
@@ -1246,6 +1248,20 @@ pub(crate) enum DeviceType {
     Touch,
     Pen,
     Eraser,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub(crate) struct PenAxis {
+    pub(crate) ty: PenAxisType,
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub(crate) enum PenAxisType {
+    Pressure,
+    TiltX,
+    TiltY,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -1265,6 +1281,7 @@ impl Device {
     pub(crate) fn new(info: &ffi::XIDeviceInfo, atoms: &Atoms) -> Self {
         let name = unsafe { CStr::from_ptr(info.name).to_string_lossy() };
         let mut scroll_axes = Vec::new();
+        let mut pen_axes = Vec::new();
         let mut r#type = None;
 
         if Device::physical_device(info) {
@@ -1305,6 +1322,20 @@ impl Device {
                         } else {
                             r#type = Some(DeviceType::Pen);
                         }
+                        pen_axes.push((
+                            info.number,
+                            PenAxis {
+                                min: info.min,
+                                max: info.max,
+                                ty: if atom == atoms[ABS_PRESSURE] {
+                                    PenAxisType::Pressure
+                                } else if atom == atoms[ABS_TILT_X] {
+                                    PenAxisType::TiltX
+                                } else {
+                                    PenAxisType::TiltY
+                                },
+                            },
+                        ));
                     }
                 }
             }
@@ -1313,6 +1344,7 @@ impl Device {
         let mut device = Device {
             _name: name.into_owned(),
             scroll_axes,
+            pen_axes,
             attachment: info.attachment,
             r#type: r#type.unwrap_or(DeviceType::Mouse),
         };
