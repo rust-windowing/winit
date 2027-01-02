@@ -545,7 +545,11 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / X11 / Wayland / Orbital:** Unsupported.
+    /// - **iOS / X11 / Wayland / Orbital:** Unsupported.
+    /// - **Android:** On a configuration change of the night mode, including one that
+    ///   [`Window::set_theme`] or [`WindowAttributes::with_theme`] makes.
+    ///
+    /// [`WindowAttributes::with_theme`]: crate::window::WindowAttributes::with_theme
     ThemeChanged(Theme),
 
     /// The window has been occluded (completely hidden from view).
