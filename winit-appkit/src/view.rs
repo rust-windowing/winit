@@ -145,6 +145,9 @@ pub struct ViewState {
 
     /// True while `keyDown:` is passing a keyboard event to `interpretKeyEvents:`.
     interpreting_key_events: Cell<bool>,
+
+    /// True if `insertText:` committed composition text during the current `keyDown:`.
+    ime_committed_in_key_down: Cell<bool>,
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
 
     /// Set by `acceptsFirstMouse:` so the next `mouseDown:` can tag its
@@ -412,6 +415,9 @@ define_class!(
                 self.ivars().pending_commit.set(false);
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
                 self.ivars().ime_state.set(ImeState::Committed);
+                if self.ivars().interpreting_key_events.get() {
+                    self.ivars().ime_committed_in_key_down.set(true);
+                }
             } else if !self.ivars().interpreting_key_events.get()
                 && self.ivars().ime_capabilities.get().is_some()
                 && !is_control
@@ -488,6 +494,7 @@ define_class!(
             // Get the characters from the event.
             let old_ime_state = self.ivars().ime_state.get();
             self.ivars().forward_key_to_app.set(false);
+            self.ivars().ime_committed_in_key_down.set(false);
             let event = replace_event(event, self.option_as_alt());
 
             // The `interpretKeyEvents` function might call
@@ -508,6 +515,7 @@ define_class!(
                     *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
                 }
             }
+            let committed_in_key_down = self.ivars().ime_committed_in_key_down.replace(false);
 
             self.update_modifiers(&event, false);
 
@@ -518,8 +526,8 @@ define_class!(
                     true
                 },
                 ImeState::Preedit => true,
-                // `key_down` could result in preedit clear, so compare old and current state.
-                _ => old_ime_state != self.ivars().ime_state.get(),
+                // `key_down` could result in preedit clear or commit+unmark, so check both.
+                _ => committed_in_key_down || old_ime_state != self.ivars().ime_state.get(),
             };
 
             if !had_ime_input || self.ivars().forward_key_to_app.get() {
@@ -913,6 +921,7 @@ impl WinitView {
             ime_capabilities: Default::default(),
             forward_key_to_app: Default::default(),
             interpreting_key_events: Default::default(),
+            ime_committed_in_key_down: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
             option_as_alt: Cell::new(option_as_alt),
